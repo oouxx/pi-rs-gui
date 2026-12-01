@@ -8,6 +8,7 @@
 //! The walk uses the same `ignore` crate as pi-rs's find tool; the agent's
 //! own file search still lives in pi-rs — this is UI-support discovery.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use crate::state::error::AppError;
@@ -284,6 +285,30 @@ fn is_inside_allowed_root(canonical: &Path, requested: &Path, cwd: &str) -> bool
                 .canonicalize()
                 .is_ok_and(|root| canonical.starts_with(root))
     })
+}
+
+/// Last `max_bytes` of a file as text, without loading the whole file.
+///
+/// `None` when the file cannot be read. When the window does not start at the
+/// beginning of the file its first line may be cut in half, so it is dropped.
+pub fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let from = len.saturating_sub(max_bytes);
+    if from > 0 {
+        file.seek(SeekFrom::Start(from)).ok()?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    if from == 0 {
+        return Some(text);
+    }
+    Some(
+        text.split_once('\n')
+            .map(|(_, rest)| rest.to_string())
+            .unwrap_or_default(),
+    )
 }
 
 /// Read a UTF-8 text file for the in-app skill/prompt preview.

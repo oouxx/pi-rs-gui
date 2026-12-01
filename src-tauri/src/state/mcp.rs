@@ -268,15 +268,31 @@ pub async fn sign_in(name: &str, cwd: &str) -> Result<(), String> {
 }
 
 /// Tail of `mcp.log` for one server (`notifications/message` lines).
+///
+/// Only the file tail is scanned; when the window holds fewer matching lines
+/// than requested the file is read whole, so the result is unchanged.
 pub fn read_log(name: &str, limit: usize) -> String {
     let path = config::get_agent_dir().join("mcp.log");
+    let limit = limit.max(1);
+    let tail = super::files::read_tail(&path, 1024 * 1024).unwrap_or_default();
+    let from_tail = last_matching_lines(&tail, name, limit);
+    if from_tail.len() >= limit {
+        return from_tail.join("\n");
+    }
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return String::new();
+        return from_tail.join("\n");
     };
+    last_matching_lines(&text, name, limit).join("\n")
+}
+
+fn last_matching_lines(text: &str, name: &str, limit: usize) -> Vec<String> {
     let needle = format!("[{name}]");
     let lines: Vec<&str> = text.lines().filter(|line| line.contains(&needle)).collect();
-    let start = lines.len().saturating_sub(limit.max(1));
-    lines[start..].join("\n")
+    let start = lines.len().saturating_sub(limit);
+    lines[start..]
+        .iter()
+        .map(|line| (*line).to_string())
+        .collect()
 }
 
 #[cfg(test)]

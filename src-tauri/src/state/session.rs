@@ -7,28 +7,36 @@ use pi_coding_agent::core::session_manager::SessionManager;
 use serde_json::json;
 
 /// Extract a short preview of the LAST message from a session file by reading
-/// only the file tail (cheap — no full JSONL parse).
+/// only the file tail (cheap — no full JSONL parse). When the tail window
+/// cannot produce one (last message longer than the window, no message line in
+/// it) the file is read whole, so the preview is never lost.
 fn last_message_preview(path: &str) -> String {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    let last_line = content
+    const TAIL_BYTES: u64 = 256 * 1024;
+
+    super::files::read_tail(std::path::Path::new(path), TAIL_BYTES)
+        .as_deref()
+        .and_then(preview_from_text)
+        .or_else(|| {
+            let whole = std::fs::read_to_string(path).ok()?;
+            preview_from_text(&whole)
+        })
+        .unwrap_or_default()
+}
+
+/// Preview of the last message line in `text`; `None` when the window does not
+/// contain a parsable one.
+fn preview_from_text(text: &str) -> Option<String> {
+    let line = text
         .lines()
         .rev()
-        .find(|l| l.trim_start().starts_with("{\"type\":\"message\""))
-        .map(|l| l.to_string());
-    let Some(line) = last_line else {
-        return String::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-        return String::new();
-    };
+        .find(|l| l.trim_start().starts_with("{\"type\":\"message\""))?;
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
     let message = v.get("message");
     let role = message
         .and_then(|m| m.get("role"))
         .and_then(|r| r.as_str())
         .unwrap_or("");
-    let mut text = String::new();
+    let mut body = String::new();
     if let Some(content) = message
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_array())
@@ -36,22 +44,22 @@ fn last_message_preview(path: &str) -> String {
         for block in content {
             if block.get("type").and_then(|t| t.as_str()) == Some("text") {
                 if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
-                    text.push_str(t);
+                    body.push_str(t);
                 }
             }
         }
     }
-    let text = text.trim();
-    if text.is_empty() {
-        return String::new();
+    let body = body.trim();
+    if body.is_empty() {
+        return Some(String::new());
     }
     let prefix = if role == "user" { "You: " } else { "AI: " };
-    let truncated: String = text.chars().take(80).collect();
-    if truncated != text {
+    let truncated: String = body.chars().take(80).collect();
+    Some(if truncated != body {
         format!("{prefix}{truncated}…")
     } else {
-        format!("{prefix}{text}")
-    }
+        format!("{prefix}{body}")
+    })
 }
 
 /// Map a pi-rs `SessionInfo` to the UI-facing record.

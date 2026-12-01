@@ -495,6 +495,19 @@ impl SessionActor {
             }
             SessionCommand::Shutdown => {
                 let _ = tokio::time::timeout(ABORT_TIMEOUT, self.session.abort()).await;
+                // Extensions clean up after themselves, then the MCP servers are
+                // closed explicitly: dropping a connection does not kill its
+                // child process, and this actor is dropped while the app lives on
+                // (idle eviction, config restart, session delete).
+                let _ = tokio::time::timeout(
+                    ABORT_TIMEOUT,
+                    self.session.dispatch_shutdown("quit", None),
+                )
+                .await;
+                let _ = tokio::time::timeout(ABORT_TIMEOUT, self.session.dispose_inner()).await;
+                for connection in self.session.mcp_connections() {
+                    let _ = tokio::time::timeout(ABORT_TIMEOUT, connection.close()).await;
+                }
                 // Break out of the loop by ending the run.
                 // We cannot return from handle(), so mark by dropping cmd_rx.
                 self.cmd_rx.close();
