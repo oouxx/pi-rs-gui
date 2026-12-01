@@ -307,13 +307,15 @@ export function findToolBlockIndex(
   );
 }
 
+const MAX_STREAMED_RESULT_CHARS = 256 * 1024;
+
 export interface ToolExecutionEvent {
   /** `start` / `update` / `end` of one tool call. */
   phase: "start" | "update" | "end";
   id?: string;
   name?: string;
-  /** `update`: raw partial result, already stringified by the caller. */
-  appendResult?: string;
+  /** `update`: newest output — a cumulative snapshot or a delta, as text. */
+  partial?: string;
   /** `end`: final result text / error flag / details / inline images. */
   result?: string;
   isError?: boolean;
@@ -348,9 +350,18 @@ export function applyToolExecution(
     case "start":
       next.status = "running";
       break;
-    case "update":
-      next.result = (block.result ?? "") + (event.appendResult ?? "");
+    case "update": {
+      const partial = event.partial ?? "";
+      if (partial) {
+        const previous = block.result ?? "";
+        const merged = partial.startsWith(previous) ? partial : previous + partial;
+        next.result =
+          merged.length > MAX_STREAMED_RESULT_CHARS
+            ? merged.slice(merged.length - MAX_STREAMED_RESULT_CHARS)
+            : merged;
+      }
       break;
+    }
     case "end":
       next.status = event.isError ? "error" : "success";
       next.result = event.result ?? "";

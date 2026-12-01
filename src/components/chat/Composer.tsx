@@ -111,6 +111,7 @@ export default function Composer({
   const maxImages = Math.max(1, maxImagesProp ?? MAX_ATTACHMENTS);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const [showSlash, setShowSlash] = useState(false);
   const [showMention, setShowMention] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
@@ -238,6 +239,19 @@ export default function Composer({
   // name — plus a path when the OS gave us one (native dialog / native drag),
   // in which case the bytes never enter the webview. Only pasted bytes are
   // read here, as base64 at send time.
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  // Unmounting (chat → settings, window torn down) must revoke the preview
+  // blob URLs too, otherwise the image bytes stay alive for the process.
+  useEffect(
+    () => () => {
+      attachmentsRef.current.forEach(releaseAttachment);
+    },
+    [],
+  );
+
   const addAttachments = useCallback(
     (incoming: ComposerAttachment[]) => {
       if (incoming.length === 0) return;
@@ -510,11 +524,21 @@ export default function Composer({
       );
       if (sent === false) {
         // The backend rejected the message (an image it cannot decode, a file
-        // that vanished): put the prompt and its attachments back.
+        // that vanished): put the prompt and its attachments back. Their blob
+        // URLs were revoked by clearComposer, so the previews are rebuilt.
         setInput(draft);
         prevInputRef.current = draft;
         saveDraft(sessionId, draft);
-        setAttachments(all);
+        setAttachments(
+          all.map((attachment) =>
+            attachment.kind === "image" && attachment.file
+              ? {
+                  ...attachment,
+                  previewUrl: URL.createObjectURL(attachment.file),
+                }
+              : attachment,
+          ),
+        );
       }
     },
     [

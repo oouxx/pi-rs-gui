@@ -507,16 +507,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
     if (et === "tool_execution_update") {
       const { tool_call_id, tool_name } = evt.data;
-      const partial = evt.data.partial_result;
       set((state) => ({
         messages: applyToolExecution(state.messages, {
           phase: "update",
           id: tool_call_id,
           name: tool_name,
-          appendResult:
-            typeof partial === "string"
-              ? partial
-              : JSON.stringify(partial, null, 2),
+          partial: toolResultPayload(evt.data.partial_result).text,
         }),
       }));
       return;

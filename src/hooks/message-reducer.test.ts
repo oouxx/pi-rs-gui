@@ -340,7 +340,7 @@ describe("applyToolExecution", () => {
     const next = applyToolExecution(prev, {
       phase: "update",
       id: "call_1",
-      appendResult: "a.md\n",
+      partial: "a.md\n",
     });
     expect(next[0].blocks[0].result).toBe("$ ls\na.md\n");
   });

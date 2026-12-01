@@ -267,10 +267,12 @@ export default function TerminalDock({
     };
   }, []);
 
-  // Kill every backend session when the dock unmounts.
+  // Kill every backend session and drop their retained output when the dock
+  // unmounts (its tab list is gone, so `closeTab` never runs for them).
   useEffect(
     () => () => {
       terminalStopAll().catch(() => {});
+      terminalLogs.clear();
     },
     [],
   );
