@@ -48,7 +48,9 @@ A Tauri v2 + React 19 desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) �
   selector driven by the model's supported levels, and **scoped models**
   (Ctrl/Cmd+P cycling, Shift = backward)
 - **Skills / Extensions** — real data from pi-rs; built-in Rust extensions
-  (subagent, web_search) can be enabled/disabled from the Extensions view.
+  (subagent, web_search) can be enabled/disabled from the Extensions view,
+  which also configures the `web_search` / `web_fetch` backends (SearXNG /
+  DeepSeek / Ollama for search, Crawl4AI / DeepSeek / Ollama for fetching).
   Skills has a **Prompts** tab listing file-based `/prompt` templates with
   open-in-editor; skill files can be opened directly in the external editor
 - **Settings** — General / Models / MCP / Skills / Extensions / Keybindings /
@@ -86,7 +88,7 @@ A Tauri v2 + React 19 desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) �
 └───────────────────────┬──────────────────────────┘
                         │ git tag dependency
 ┌───────────────────────┴──────────────────────────┐
-│ pi-rs (github.com/oouxx/pi-rs, tag v1.82.x)       │
+│ pi-rs (github.com/oouxx/pi-rs, tag v1.87.x)       │
 │  pi-coding-agent · pi-agent-core · pi-ai ·        │
 │  pi-extensions                                    │
 └──────────────────────────────────────────────────┘

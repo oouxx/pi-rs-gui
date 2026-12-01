@@ -144,7 +144,7 @@ pub fn run() {
             commands::get_extension,
             commands::get_extension_settings,
             commands::set_extension_enabled,
-            commands::set_web_search_config,
+            commands::set_web_extension_config,
             commands::list_custom_providers,
             commands::get_custom_provider,
             commands::has_provider_auth,

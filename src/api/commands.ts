@@ -22,6 +22,8 @@ import type {
   SlashCommandInfo,
   TranscriptPayload,
   TrustDecision,
+  WebFetchConfigInput,
+  WebSearchConfigInput,
 } from "./types";
 
 // ── Low-level Tauri invoke ────────────────────────────────────
@@ -73,7 +75,10 @@ export type {
   ExtensionSettings,
   GeneralSettings,
   GlobalModelSettingsDto,
+  WebSearchConfigInput,
   WebSearchSettings,
+  WebFetchConfigInput,
+  WebFetchSettings,
   McpConfigView,
   McpResourceContents,
   McpResourcesResult,
@@ -234,14 +239,11 @@ export function getExtension(name: string) {
 export function getExtensionSettings() {
   return tauriInvoke<ExtensionSettings>("get_extension_settings");
 }
-export function setWebSearchConfig(input: {
-  provider: string;
-  deepseekBaseUrl?: string | null;
-  deepseekApiKey?: string | null;
-  clearDeepseekApiKey?: boolean;
-  ollamaHost?: string | null;
+export function setWebExtensionConfig(input: {
+  search: WebSearchConfigInput;
+  fetch: WebFetchConfigInput;
 }) {
-  return tauriInvoke<ExtensionSettings>("set_web_search_config", input);
+  return tauriInvoke<ExtensionSettings>("set_web_extension_config", input);
 }
 export function setExtensionEnabled(name: string, enabled: boolean) {
   return tauriInvoke<{ applied: boolean; warning?: string }>(

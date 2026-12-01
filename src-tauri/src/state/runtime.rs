@@ -160,6 +160,7 @@ impl Store {
                             true,
                             &services.settings_manager.get_extensions_enabled(),
                             &web_search,
+                            &services.settings_manager.get_web_fetch_config(),
                         )
                         .unwrap_or_default()
                     };

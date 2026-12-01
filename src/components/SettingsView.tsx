@@ -35,6 +35,10 @@ import {
 } from "lucide-react";
 import ModelsSettings from "./ModelsSettings";
 import McpSettings from "./McpSettings";
+import WebBackendSettings, {
+  fetchBackendLabel,
+  searchBackendLabel,
+} from "./WebBackendSettings";
 import { useTheme, type ThemePreference } from "@/hooks/useTheme";
 import { useChatContext } from "@/hooks/ChatProvider";
 import {
@@ -65,8 +69,7 @@ import {
   listSkills,
   openPath,
   setExtensionEnabled,
-  setWebSearchConfig,
-  type WebSearchSettings,
+  type ExtensionSettings,
 } from "@/api/commands";
 import { useSettingsStore } from "@/stores/settings";
 import { errorText } from "@/lib/errors";
@@ -871,35 +874,20 @@ function ExtensionsTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [webSearch, setWebSearch] = useState<WebSearchSettings | null>(null);
-  const [provider, setProvider] = useState("auto");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [clearKey, setClearKey] = useState(false);
-  const [ollamaHost, setOllamaHost] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [settings, setSettings] = useState<ExtensionSettings | null>(null);
   const [agentDir, setAgentDir] = useState("");
-  const [showWebSearchSettings, setShowWebSearchSettings] = useState(false);
-
-  const applyWebSearch = useCallback((settings: WebSearchSettings) => {
-    setWebSearch(settings);
-    setProvider(settings.provider || "auto");
-    setBaseUrl(settings.deepseekBaseUrl);
-    setOllamaHost(settings.ollamaHost);
-    setApiKey("");
-    setClearKey(false);
-  }, []);
+  const [showWebSettings, setShowWebSettings] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [items, settings, dir] = await Promise.all([
+      const [items, extensionSettings, dir] = await Promise.all([
         listExtensions(),
         getExtensionSettings(),
         getAgentDir(),
       ]);
       setExtensions((items ?? []) as ExtensionInfo[]);
-      applyWebSearch(settings.webSearch);
+      setSettings(extensionSettings);
       setAgentDir(dir ?? "");
       setError(null);
     } catch (e) {
@@ -907,7 +895,7 @@ function ExtensionsTab() {
     } finally {
       setLoading(false);
     }
-  }, [applyWebSearch]);
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -945,46 +933,6 @@ function ExtensionsTab() {
     },
     [refresh, t, toast],
   );
-
-  const saveWebSearch = useCallback(async () => {
-    setSaving(true);
-    try {
-      const result = await setWebSearchConfig({
-        provider,
-        deepseekBaseUrl: baseUrl.trim() || null,
-        deepseekApiKey: apiKey.trim() || null,
-        clearDeepseekApiKey: clearKey,
-        ollamaHost: ollamaHost.trim() || null,
-      });
-      applyWebSearch(result.webSearch);
-      if (result.applied === false && result.warning) {
-        toast({
-          variant: "error",
-          title: t("extensions.saveFailed"),
-          description: result.warning,
-        });
-      } else {
-        toast({ variant: "success", title: t("extensions.saved") });
-      }
-    } catch (e) {
-      toast({
-        variant: "error",
-        title: t("extensions.saveFailed"),
-        description: errorText(e),
-      });
-    } finally {
-      setSaving(false);
-    }
-  }, [
-    provider,
-    baseUrl,
-    apiKey,
-    clearKey,
-    ollamaHost,
-    applyWebSearch,
-    t,
-    toast,
-  ]);
 
   const openAgentsFolder = useCallback(async () => {
     if (!agentDir) return;
@@ -1034,14 +982,22 @@ function ExtensionsTab() {
           {extensions.map((extension) => {
             const meta = EXTENSION_META[extension.name];
             const isWebSearch = extension.name === "web_search";
-            const backend =
-              provider === "auto"
-                ? webSearch?.hasDeepSeekKey
-                  ? "DeepSeek"
-                  : "Ollama"
-                : provider === "deepseek"
-                  ? "DeepSeek"
-                  : "Ollama";
+            const webWarnings: TranslationKey[] = [];
+            if (settings && isWebSearch) {
+              const { webSearch, webFetch } = settings;
+              if (webSearch.provider === "searxng" && !webSearch.searxngBaseUrl) {
+                webWarnings.push("extensions.missingSearxngUrl");
+              }
+              if (webSearch.provider === "deepseek" && !webSearch.hasDeepSeekKey) {
+                webWarnings.push("extensions.missingKey");
+              }
+              if (
+                webFetch.provider === "crawl4ai" &&
+                !webFetch.crawl4aiBaseUrl
+              ) {
+                webWarnings.push("extensions.missingCrawl4aiUrl");
+              }
+            }
             return (
               <div
                 key={extension.name}
@@ -1058,11 +1014,6 @@ function ExtensionsTab() {
                       <span className="text-foreground text-[13px] font-medium">
                         {meta ? t(meta.titleKey) : extension.name}
                       </span>
-                      {isWebSearch && webSearch && (
-                        <span className="bg-muted text-muted-foreground rounded-full px-1.5 py-0.5 text-[10px]">
-                          {backend}
-                        </span>
-                      )}
                     </div>
                     {meta && (
                       <p className="text-muted-foreground mt-1 text-[11.5px] leading-[1.6]">
@@ -1136,130 +1087,40 @@ function ExtensionsTab() {
                   </div>
                 )}
 
-                {isWebSearch && webSearch && (
+                {isWebSearch && settings && (
                   <div className="flex flex-col gap-2 pl-[2.125rem]">
                     <div className="flex items-center gap-2">
                       <span className="text-muted-foreground text-[11px]">
-                        {t("extensions.backend", { name: backend })}
+                        {t("extensions.backends", {
+                          search: searchBackendLabel(settings.webSearch),
+                          fetch: fetchBackendLabel(
+                            settings.webSearch,
+                            settings.webFetch,
+                          ),
+                        })}
                       </span>
                       <Button
                         size="xs"
                         variant="ghost"
                         className="ml-auto"
-                        onClick={() =>
-                          setShowWebSearchSettings((value) => !value)
-                        }
+                        onClick={() => setShowWebSettings((value) => !value)}
                       >
                         <Settings2 className="size-3" />
-                        {showWebSearchSettings
+                        {showWebSettings
                           ? t("common.collapse")
                           : t("extensions.configure")}
                       </Button>
                     </div>
-                    {provider === "deepseek" && !webSearch.hasDeepSeekKey && (
-                      <p className="text-warning text-[11px]">
-                        {t("extensions.missingKey")}
+                    {webWarnings.map((key) => (
+                      <p key={key} className="text-warning text-[11px]">
+                        {t(key)}
                       </p>
-                    )}
-                    {showWebSearchSettings && (
-                      <div className="border-hairline flex flex-col gap-2 border-t pt-3">
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          <label className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[11px]">
-                              {t("extensions.provider")}
-                            </span>
-                            <Select value={provider} onValueChange={setProvider}>
-                              <SelectTrigger className="h-8 text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="auto">
-                                  {t("extensions.providerAuto")}
-                                </SelectItem>
-                                <SelectItem value="deepseek">
-                                  {t("extensions.providerDeepseek")}
-                                </SelectItem>
-                                <SelectItem value="ollama">
-                                  {t("extensions.providerOllama")}
-                                </SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </label>
-                          {provider !== "ollama" && (
-                            <label className="flex flex-col gap-1">
-                              <span className="text-muted-foreground text-[11px]">
-                                {t("extensions.deepseekBaseUrl")}
-                              </span>
-                              <Input
-                                value={baseUrl}
-                                onChange={(e) => setBaseUrl(e.target.value)}
-                                placeholder="https://api.deepseek.com"
-                                className="h-8 text-xs"
-                              />
-                            </label>
-                          )}
-                        </div>
-                        {provider !== "ollama" && (
-                          <div className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[11px]">
-                              {t("extensions.deepseekApiKey")}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <Input
-                                type="password"
-                                value={apiKey}
-                                onChange={(e) => setApiKey(e.target.value)}
-                                placeholder={
-                                  webSearch.hasDeepSeekKey
-                                    ? t("extensions.deepseekKeySet")
-                                    : t("extensions.deepseekKeyPlaceholder")
-                                }
-                                className="h-8 flex-1 text-xs"
-                              />
-                              {webSearch.hasDeepSeekKey && (
-                                <label className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-[11px] select-none">
-                                  <Checkbox
-                                    checked={clearKey}
-                                    onCheckedChange={(checked) =>
-                                      setClearKey(checked === true)
-                                    }
-                                  />
-                                  {t("extensions.clearKey")}
-                                </label>
-                              )}
-                            </div>
-                            <span className="text-subtle-foreground text-[10px]">
-                              {t("extensions.deepseekKeyHint")}
-                            </span>
-                          </div>
-                        )}
-                        {provider !== "deepseek" && (
-                          <label className="flex flex-col gap-1">
-                            <span className="text-muted-foreground text-[11px]">
-                              {t("extensions.ollamaHost")}
-                            </span>
-                            <Input
-                              value={ollamaHost}
-                              onChange={(e) => setOllamaHost(e.target.value)}
-                              placeholder="http://localhost:11434"
-                              className="h-8 text-xs"
-                            />
-                          </label>
-                        )}
-                        <div className="flex justify-end">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={saveWebSearch}
-                            disabled={saving}
-                          >
-                            {saving && (
-                              <Loader2 className="size-3.5 animate-spin" />
-                            )}
-                            {t("extensions.saveSettings")}
-                          </Button>
-                        </div>
-                      </div>
+                    ))}
+                    {showWebSettings && (
+                      <WebBackendSettings
+                        settings={settings}
+                        onSaved={setSettings}
+                      />
                     )}
                   </div>
                 )}

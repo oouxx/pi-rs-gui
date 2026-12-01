@@ -214,16 +214,58 @@ export interface ExtensionInfo {
 }
 
 export interface WebSearchSettings {
-  /** "auto" picks DeepSeek when a key is configured, otherwise Ollama. */
-  provider: "auto" | "deepseek" | "ollama" | string;
+  /** "auto" resolves to SearXNG, DeepSeek or Ollama from the sections below. */
+  provider: "auto" | "searxng" | "deepseek" | "ollama" | string;
   deepseekBaseUrl: string;
-  /** The key itself never crosses IPC; only whether one is stored. */
+  /** Keys never cross IPC; only whether one is stored. */
   hasDeepSeekKey: boolean;
+  searxngBaseUrl: string;
+  hasSearxngKey: boolean;
+  searxngLanguage: string;
+  searxngCategories: string;
+  searxngSafeSearch: number | null;
   ollamaHost: string;
+}
+
+export interface WebFetchSettings {
+  /** "auto" prefers Crawl4AI, then the search backend's own fetch API. */
+  provider: "auto" | "crawl4ai" | "deepseek" | "ollama" | string;
+  crawl4aiBaseUrl: string;
+  hasCrawl4aiKey: boolean;
+  crawl4aiEndpoint: string;
+  crawl4aiFilter: string;
+  crawl4aiQuery: string;
+}
+
+/** `webSearch` as sent to `set_web_extension_config`. */
+export interface WebSearchConfigInput {
+  provider: string;
+  deepseekBaseUrl?: string | null;
+  deepseekApiKey?: string | null;
+  clearDeepseekApiKey?: boolean;
+  searxngBaseUrl?: string | null;
+  searxngApiKey?: string | null;
+  clearSearxngApiKey?: boolean;
+  searxngLanguage?: string | null;
+  searxngCategories?: string | null;
+  searxngSafeSearch?: number | null;
+  ollamaHost?: string | null;
+}
+
+/** `webFetch` as sent to `set_web_extension_config`. */
+export interface WebFetchConfigInput {
+  provider: string;
+  crawl4aiBaseUrl?: string | null;
+  crawl4aiApiKey?: string | null;
+  clearCrawl4aiApiKey?: boolean;
+  crawl4aiEndpoint?: string | null;
+  crawl4aiFilter?: string | null;
+  crawl4aiQuery?: string | null;
 }
 
 export interface ExtensionSettings {
   webSearch: WebSearchSettings;
+  webFetch: WebFetchSettings;
   applied?: boolean;
   warning?: string;
 }
