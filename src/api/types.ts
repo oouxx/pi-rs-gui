@@ -74,6 +74,8 @@ export interface ImageBlockDto {
   type: "image";
   data?: string;
   mimeType?: string;
+  /** On-disk copy of `data`, served through the Tauri asset protocol. */
+  path?: string;
 }
 
 export type RawContentBlock =
@@ -409,6 +411,18 @@ export interface SessionUsage {
 export interface QueuedMessage {
   text: string;
   mode: "steer" | "followUp";
+}
+
+/** On-disk image cache used by the transcript (served through the asset protocol). */
+export interface ImageCacheUsage {
+  path: string;
+  files: number;
+  bytes: number;
+}
+
+export interface ImageCacheClearResult {
+  removed: number;
+  freedBytes: number;
 }
 
 // ── Scoped models (Ctrl/Cmd+P cycling) ───────────────────────

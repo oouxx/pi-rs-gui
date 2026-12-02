@@ -17,7 +17,7 @@ tauri-build = { version = "2", features = [] }
 pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.17"}
 pi-agent-core = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.17"}
 pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.17"}
-tauri = { version = "2", features = ["devtools"] }
+tauri = { version = "2", features = ["devtools", "protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-notification = "2"

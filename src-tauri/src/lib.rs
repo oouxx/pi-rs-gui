@@ -72,6 +72,16 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(state::Store::new_with_runtime())
         .setup(|app| {
+            // Image blocks are served from the on-disk cache through the asset
+            // protocol, so the webview never holds their base64.
+            let cache_dir = state::image_cache::cache_dir();
+            let _ = std::fs::create_dir_all(&cache_dir);
+            if let Err(error) = app.asset_protocol_scope().allow_directory(&cache_dir, false) {
+                state::logging::write_line(
+                    "IMG",
+                    &format!("cannot scope {}: {error}", cache_dir.display()),
+                );
+            }
             // Spawn the restored selected session's actor at startup so
             // actor-backed queries (e.g. slash commands, session info) work
             // before the user sends a first message.
@@ -126,6 +136,8 @@ pub fn run() {
             commands::file_completions,
             commands::open_file,
             commands::read_text_file,
+            commands::get_image_cache_usage,
+            commands::clear_image_cache,
             commands::get_general_settings,
             commands::set_session_model,
             commands::get_session_model,

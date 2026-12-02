@@ -27,9 +27,11 @@ export interface ContentBlock {
   id?: string; // toolCall.id
   name?: string; // toolCall.name
   arguments?: unknown; // toolCall.arguments
-  // Image blocks: raw base64 data + mime type
+  // Image blocks: raw base64 data + mime type, or the on-disk copy the
+  // backend spilled them to (served through the asset protocol).
   data?: string;
   mimeType?: string;
+  path?: string;
   // Frontend-only: execution state (set by tool_execution_* events)
   status?: "running" | "success" | "error";
   result?: string;
@@ -110,11 +112,12 @@ export function toBlocks(raw: RawContentBlock[] | undefined | null): ContentBloc
                 type: "image" as const,
                 data: image.data,
                 mimeType: image.mimeType,
+                path: image.path,
               }))
             : undefined,
         };
       case "image":
-        return { type: "image", data: b.data, mimeType: b.mimeType };
+        return { type: "image", data: b.data, mimeType: b.mimeType, path: b.path };
       default:
         return { type: "text", text: "" };
     }

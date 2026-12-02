@@ -1,6 +1,7 @@
 //! Agent event serialization and display transcript building.
 
 use crate::state::attachments::split_attachment_wrapper;
+use crate::state::image_cache;
 use pi_agent_core::pi_ai_types::{ContentBlock, StopReason};
 use pi_agent_core::types::AgentMessage;
 use pi_coding_agent::core::agent_session::AgentSessionEvent;
@@ -23,20 +24,14 @@ struct ToolResultEntry {
 pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json::Value) {
     match event {
         AgentSessionEvent::AgentStart => ("agent_start".into(), json!({})),
-        AgentSessionEvent::AgentEnd {
-            messages,
-            will_retry,
-        } => (
+        AgentSessionEvent::AgentEnd { will_retry, .. } => (
             "agent_end".into(),
-            json!({"messages": messages, "will_retry": will_retry}),
+            json!({ "will_retry": will_retry }),
         ),
         AgentSessionEvent::TurnStart => ("turn_start".into(), json!({})),
-        AgentSessionEvent::TurnEnd {
-            message,
-            tool_results,
-        } => (
+        AgentSessionEvent::TurnEnd { message, .. } => (
             "turn_end".into(),
-            json!({"message": message, "tool_results": tool_results}),
+            json!({ "message": message }),
         ),
         AgentSessionEvent::MessageStart { message } => {
             ("message_start".into(), json!({"message": message}))
@@ -125,10 +120,14 @@ pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json
             tool_name,
             result,
             is_error,
-        } => (
-            "tool_execution_end".into(),
-            json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "result": result, "is_error": is_error}),
-        ),
+        } => {
+            let mut result = result.clone();
+            image_cache::spill_content(&mut result);
+            (
+                "tool_execution_end".into(),
+                json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "result": result, "is_error": is_error}),
+            )
+        }
         // ── Session-specific events ──
         AgentSessionEvent::AgentSettled => ("agent_settled".into(), json!({})),
         AgentSessionEvent::QueueUpdate {
@@ -278,7 +277,7 @@ fn build_display_transcript_inner(
                     }
                 })
                 .collect();
-            let images: Vec<serde_json::Value> = content
+            let mut images: Vec<serde_json::Value> = content
                 .iter()
                 .filter_map(|b| match b {
                     ContentBlock::Image { data, mime_type } => Some(json!({
@@ -289,6 +288,7 @@ fn build_display_transcript_inner(
                     _ => None,
                 })
                 .collect();
+            image_cache::spill_blocks(&mut images);
             tool_results.insert(
                 tool_call_id.clone(),
                 ToolResultEntry {
@@ -335,6 +335,7 @@ fn build_display_transcript_inner(
         let mut blocks_val = serde_json::to_value(content).unwrap_or(json!([]));
         if let Some(arr) = blocks_val.as_array_mut() {
             for b in arr.iter_mut() {
+                image_cache::spill_block(b);
                 if b.get("type").and_then(|t| t.as_str()) == Some("toolCall") {
                     if let Some(id) = b.get("id").and_then(|i| i.as_str()) {
                         if let Some(entry) = tool_results.get(id) {
@@ -592,7 +593,9 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0]["type"], "image");
         assert_eq!(images[0]["mimeType"], "image/png");
-        assert_eq!(images[0]["data"], "QUJD");
+        assert!(images[0].get("data").is_none(), "{}", images[0]);
+        let path = images[0]["path"].as_str().expect("spilled to disk");
+        assert!(std::path::Path::new(path).is_file(), "{path}");
     }
 
     #[test]

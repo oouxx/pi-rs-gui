@@ -27,6 +27,7 @@ import { errorText } from "@/lib/errors";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { useThrottledText } from "@/hooks/use-throttled-text";
 import { languageFromPath } from "@/lib/highlight";
+import { imageSrc } from "@/lib/image-src";
 import type { ContentBlock } from "@/hooks/message-reducer";
 
 interface ToolCallCardProps {
@@ -467,14 +468,6 @@ function CodeText({
   );
 }
 
-/** Turn an image content block into a `data:` URL for `<img>`. */
-function imageBlockSrc(block: ContentBlock): string {
-  const data = block.data ?? "";
-  if (!data) return "";
-  if (data.startsWith("data:")) return data;
-  return `data:${block.mimeType || "image/png"};base64,${data}`;
-}
-
 /**
  * Inline images a tool returned — `read` on an image file hands back a text
  * note *plus* the image, and screenshot/MCP tools return image-only results.
@@ -486,7 +479,7 @@ function ToolImages({ images }: { images?: ContentBlock[] }) {
   const [preview, setPreview] = useState<string | null>(null);
   const sources = (images ?? [])
     .filter((block) => block.type === "image")
-    .map(imageBlockSrc)
+    .map(imageSrc)
     .filter(Boolean);
 
   useEffect(() => {

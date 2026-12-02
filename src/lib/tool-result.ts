@@ -15,6 +15,8 @@ export interface ToolResultImage {
   /** Raw base64 (no `data:` prefix). */
   data?: string;
   mimeType?: string;
+  /** On-disk copy of `data`, served through the Tauri asset protocol. */
+  path?: string;
 }
 
 export interface ToolResultPayload {
@@ -40,14 +42,15 @@ export function imagesFromContent(content: unknown): ToolResultImage[] {
     const record = asRecord(block);
     if (!record || record.type !== "image") continue;
     const data = typeof record.data === "string" ? record.data : undefined;
+    const path = typeof record.path === "string" ? record.path : undefined;
     const mimeType =
       typeof record.mimeType === "string"
         ? record.mimeType
         : typeof record.mime_type === "string"
           ? record.mime_type
           : undefined;
-    if (!data && !mimeType) continue;
-    images.push({ type: "image", data, mimeType });
+    if (!data && !path) continue;
+    images.push({ type: "image", data, mimeType, path });
   }
   return images;
 }

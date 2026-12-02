@@ -207,7 +207,7 @@ fn absolute(path: &Path) -> String {
         .to_string()
 }
 
-fn decode_base64(data: &str) -> Option<Vec<u8>> {
+pub(super) fn decode_base64(data: &str) -> Option<Vec<u8>> {
     let payload = match data.find(',') {
         Some(comma) if data.starts_with("data:") => &data[comma + 1..],
         _ => data,

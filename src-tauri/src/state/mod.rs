@@ -6,6 +6,7 @@ pub(crate) mod error;
 pub(crate) mod events;
 pub(crate) mod extensions;
 pub(crate) mod files;
+pub(crate) mod image_cache;
 pub(crate) mod lifecycle;
 pub(crate) mod logging;
 pub(crate) mod mcp;

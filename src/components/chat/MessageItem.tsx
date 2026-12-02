@@ -10,13 +10,11 @@ import ToolCallCard from "@/components/ToolCallCard";
 import { baseName, formatSize } from "@/lib/attachments";
 import ThinkingBlock from "@/components/ThinkingBlock";
 import { CopyButton, mdComponents, rehypePlugins, remarkPlugins } from "./markdown";
+import { imageSrc } from "@/lib/image-src";
 
 function imageDataUrl(block: ContentBlock): string {
-  if (block.data) {
-    return block.data.startsWith("data:")
-      ? block.data
-      : `data:${block.mimeType || "image/png"};base64,${block.data}`;
-  }
+  const src = imageSrc(block);
+  if (src) return src;
   const args = block.arguments as { data?: string } | string | undefined;
   return block.text ?? (typeof args === "object" ? args?.data : undefined) ?? "";
 }
