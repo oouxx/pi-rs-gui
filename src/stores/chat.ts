@@ -31,6 +31,7 @@ import {
   applyDeltaBatch,
   applyToolExecution,
   deliverQueuedUserMessage,
+  dropAssistantStep,
   extractText,
   replaceAssistantStep,
   toBlocks,
@@ -50,6 +51,12 @@ export interface SessionItem {
   status: string;
   cwd?: string | null;
   preview?: string;
+}
+
+/** Auto-retry backoff pi-rs is sitting in before it re-runs the request. */
+export interface RetryState {
+  attempt: number;
+  maxAttempts: number;
 }
 
 // ── Module-scoped mutable state ─────────────────────────────────
@@ -129,6 +136,9 @@ export interface ChatState {
   streaming: boolean;
   queued: QueuedMessage[];
   loading: boolean;
+  /** Set while pi-rs retries a failed request: the run is still alive, so the
+   *  timeline shows the attempt instead of a dead error bubble. */
+  retrying: RetryState | null;
 
   applyState(state: DesktopAppState): void;
   refreshState(): Promise<void>;
@@ -159,6 +169,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   streaming: false,
   queued: [],
   loading: true,
+  retrying: null,
 
   applyState(state) {
     set({
@@ -230,7 +241,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     switchingRef = false;
     streamingRef = false;
-    set({ messages: [], streaming: false });
+    set({ messages: [], streaming: false, retrying: null });
     void get().refreshState();
     return newId;
   },
@@ -247,7 +258,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Stopping is best-effort; the transcript event clears streaming anyway.
     }
     streamingRef = false;
-    set({ streaming: false });
+    set({ streaming: false, retrying: null });
   },
 
   async reloadTranscript() {
@@ -383,6 +394,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (switchingRef) return;
     const et = evt.event_type;
 
+    if (et === "auto_retry_start") {
+      // pi-rs backs off and re-runs the request: it drops the failed step from
+      // its agent state, so the streamed part of that step goes with it and the
+      // run keeps going in a healthy state.
+      const attempt = Number(evt.data.attempt ?? 1) || 1;
+      const maxAttempts = Number(evt.data.max_attempts ?? attempt) || attempt;
+      dropQueuedDeltas();
+      streamingRef = true;
+      set((state) => ({
+        streaming: true,
+        retrying: { attempt, maxAttempts },
+        messages: dropAssistantStep(state.messages, stepOffset),
+      }));
+      return;
+    }
+
+    if (et === "auto_retry_end") {
+      set({ retrying: null });
+      return;
+    }
+
     if (et === "queue_update") {
       // pi-rs owns the queue: mirror it rather than tracking what we sent.
       // Chips now clear exactly when the agent drains a message (a turn
@@ -431,7 +463,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return;
       }
       streamingRef = true;
-      set({ streaming: true });
+      set({ streaming: true, retrying: null });
       const rawBlocks = msg.content;
       const blocks = toBlocks(rawBlocks);
       const text = extractText(rawBlocks);
@@ -492,6 +524,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       streamingRef = false;
       set((state) => ({
         streaming: false,
+        retrying: null,
         messages: [
           ...state.messages,
           {
@@ -574,7 +607,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         errorMessage: runError,
       });
     }
-    set({ messages, streaming: false });
+    set({ messages, streaming: false, retrying: null });
   },
 }));
 
@@ -659,6 +692,8 @@ export function useChatSync() {
       teardown();
       currentSession = sessionId;
       activeSessionIdRef = sessionId;
+      // A retry belongs to the session that was streaming, not to the new one.
+      useChatStore.setState({ retrying: null });
       if (!sessionId) {
         switchingRef = false;
         useChatStore.setState({ messages: [] });
@@ -749,6 +784,7 @@ export function useChat() {
       streaming: state.streaming,
       loading: state.loading,
       queued: state.queued,
+      retrying: state.retrying,
     })),
   );
 }

@@ -366,6 +366,7 @@ const en = {
   "chat.changeCwdHint": "The folder can only change before the first message.",
   "chat.cwdChanged": "Working directory: {path}",
   "chat.stopped": "Stopped",
+  "chat.retrying": "Retrying ({attempt}/{max})",
   "chat.toggleTerminal": "Toggle terminal panel (⌘J)",
   "chat.findInChat": "Find in chat…",
   "chat.loadEarlier": "Load earlier messages ({count} more)",

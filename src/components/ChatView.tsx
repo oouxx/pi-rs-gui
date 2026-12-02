@@ -117,6 +117,7 @@ export default function ChatView({
     streaming,
     queued,
     loading,
+    retrying,
     activeSessionId,
     activeSessionCwd,
   } = useChatContext();
@@ -903,6 +904,15 @@ export default function ChatView({
                       isLast={idx === visibleMessages.length - 1}
                     />
                   ))}
+                  {retrying && (
+                    <div className="text-subtle-foreground mx-auto flex w-full max-w-[760px] items-center gap-2 text-[12px]">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                      {t("chat.retrying", {
+                        attempt: retrying.attempt,
+                        max: retrying.maxAttempts,
+                      })}
+                    </div>
+                  )}
                 </>
               )}
             </div>

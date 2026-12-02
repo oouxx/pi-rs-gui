@@ -240,8 +240,10 @@ export function appendAssistantStep(
             ...last,
             blocks: [...last.blocks, ...blocks],
             content: last.content + text,
-            errorMessage: errorMessage ?? last.errorMessage,
-            interrupted: interrupted ?? last.interrupted,
+            // A new step means the run moved on: an error from a step that
+            // pi-rs already dropped (auto-retry) must not stick to the bubble.
+            errorMessage,
+            interrupted,
           },
         ],
       };
@@ -262,6 +264,29 @@ export function appendAssistantStep(
       },
     ],
   };
+}
+
+/** Drop the assistant step that just failed. pi-rs removes it from its agent
+ *  state before an auto-retry, so the turn's transcript never contains it and
+ *  leaving it on screen would strand the bubble in the error state. */
+export function dropAssistantStep(
+  prev: DisplayMessage[],
+  offset: number,
+): DisplayMessage[] {
+  const last = prev[prev.length - 1];
+  if (last?.role !== "assistant") return prev;
+  const blocks = last.blocks.slice(0, offset);
+  if (blocks.length === 0) return prev.slice(0, -1);
+  return [
+    ...prev.slice(0, -1),
+    {
+      ...last,
+      blocks,
+      content: blocksToText(blocks),
+      errorMessage: undefined,
+      interrupted: false,
+    },
+  ];
 }
 
 /**

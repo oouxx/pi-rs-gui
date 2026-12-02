@@ -364,6 +364,7 @@ const zh: Record<TranslationKey, string> = {
   "chat.changeCwdHint": "目录只能在发送第一条消息前切换。",
   "chat.cwdChanged": "工作目录：{path}",
   "chat.stopped": "已停止",
+  "chat.retrying": "自动重试中（{attempt}/{max}）",
   "chat.toggleTerminal": "切换终端面板 (⌘J)",
   "chat.findInChat": "在对话中查找…",
   "chat.loadEarlier": "加载更早的消息（还有 {count} 条）",
