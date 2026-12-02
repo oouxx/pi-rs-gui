@@ -6,6 +6,8 @@ import type {
   ExtensionInfo,
   ExtensionSettings,
   GeneralSettings,
+  ImageCacheClearResult,
+  ImageCacheUsage,
   McpConfigView,
   McpResourceContents,
   McpResourcesResult,
@@ -354,6 +356,16 @@ export function setGeneralSetting(key: string, value: unknown) {
 
 export function getAgentDir() {
   return tauriInvoke<string>("get_agent_dir");
+}
+
+// ── Image cache ──
+
+export function getImageCacheUsage() {
+  return tauriInvoke<ImageCacheUsage>("get_image_cache_usage");
+}
+
+export function clearImageCache() {
+  return tauriInvoke<ImageCacheClearResult>("clear_image_cache");
 }
 
 // ── Shell (open folders in the OS file manager) ──

@@ -136,6 +136,9 @@ export interface ChatState {
   createSession(title?: string, cwd?: string): Promise<string | null>;
   deleteSession(sessionId: string): Promise<void>;
   stop(): Promise<void>;
+  /** Re-fetch the selected session's transcript (images are re-spilled on the
+   *  way out, e.g. after the image cache was cleared). */
+  reloadTranscript(): Promise<void>;
   sendMessage(
     text: string,
     attachments?: ComposerImage[],
@@ -245,6 +248,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
     streamingRef = false;
     set({ streaming: false });
+  },
+
+  async reloadTranscript() {
+    const sessionId = activeSessionIdRef;
+    if (!sessionId || streamingRef) return;
+    try {
+      const transcript = await getSelectedTranscript();
+      if (activeSessionIdRef !== sessionId || streamingRef) return;
+      get().applyTranscript(transcript);
+    } catch {
+      // Keep the current view; the next turn re-emits the transcript.
+    }
   },
 
   async sendMessage(text, attachments, streamingBehavior, files) {
@@ -730,6 +745,7 @@ export function useChat() {
       messages: state.messages,
       sendMessage: state.sendMessage,
       stop: state.stop,
+      reloadTranscript: state.reloadTranscript,
       streaming: state.streaming,
       loading: state.loading,
       queued: state.queued,

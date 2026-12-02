@@ -65,12 +65,16 @@ import {
   getActiveSessionCwd,
   getAgentDir,
   getExtensionSettings,
+  getImageCacheUsage,
+  clearImageCache,
   listExtensions,
   listSkills,
   openPath,
   setExtensionEnabled,
   type ExtensionSettings,
 } from "@/api/commands";
+import type { ImageCacheUsage } from "@/api/types";
+import { formatSize } from "@/lib/attachments";
 import { useSettingsStore } from "@/stores/settings";
 import { errorText } from "@/lib/errors";
 
@@ -522,7 +526,84 @@ function GeneralTab() {
           }
         />
       </section>
+
+      <StorageSection />
     </div>
+  );
+}
+
+function StorageSection() {
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const { reloadTranscript } = useChatContext();
+  const [usage, setUsage] = useState<ImageCacheUsage | null>(null);
+  const [clearing, setClearing] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setUsage(await getImageCacheUsage());
+    } catch {
+      setUsage(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const clear = useCallback(async () => {
+    setClearing(true);
+    try {
+      const result = await clearImageCache();
+      await reloadTranscript();
+      await refresh();
+      toast({
+        title: t("settings.cacheCleared", { size: formatSize(result.freedBytes) }),
+        variant: "success",
+      });
+    } catch (error) {
+      toast({
+        variant: "error",
+        title: t("settings.cacheClearFailed"),
+        description: errorText(error),
+      });
+    } finally {
+      setClearing(false);
+    }
+  }, [reloadTranscript, refresh, t, toast]);
+
+  return (
+    <section>
+      <h3 className="text-muted-foreground mb-2 text-[10.5px] font-semibold tracking-[0.1em] uppercase">
+        {t("settings.storage")}
+      </h3>
+      <Separator className="bg-hairline my-3" />
+      <Row label={t("settings.imageCache")} hint={t("settings.imageCacheHint")}>
+        <div className="flex items-center gap-3">
+          <span
+            className="text-muted-foreground font-mono text-[11.5px] tabular-nums"
+            title={usage?.path}
+          >
+            {usage
+              ? `${formatSize(usage.bytes)} · ${t("settings.imageCacheFiles", { count: usage.files })}`
+              : "—"}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={clear}
+            disabled={clearing || !usage || usage.files === 0}
+          >
+            {clearing ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="size-3.5" />
+            )}
+            {t("settings.clearCache")}
+          </Button>
+        </div>
+      </Row>
+    </section>
   );
 }
 

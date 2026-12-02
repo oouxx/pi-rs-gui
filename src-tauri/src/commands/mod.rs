@@ -971,3 +971,25 @@ pub async fn read_text_file(path: String, cwd: Option<String>) -> Result<String,
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
     crate::state::files::read_text_file(&path, &cwd)
 }
+
+// ── Image cache ──
+
+#[tauri::command]
+pub async fn get_image_cache_usage() -> Result<serde_json::Value, AppError> {
+    let (files, bytes) = tokio::task::spawn_blocking(crate::state::image_cache::usage)
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?;
+    Ok(serde_json::json!({
+        "path": crate::state::image_cache::cache_dir().to_string_lossy(),
+        "files": files,
+        "bytes": bytes,
+    }))
+}
+
+#[tauri::command]
+pub async fn clear_image_cache() -> Result<serde_json::Value, AppError> {
+    let (removed, freed_bytes) = tokio::task::spawn_blocking(crate::state::image_cache::clear)
+        .await
+        .map_err(|error| AppError::from(error.to_string()))?;
+    Ok(serde_json::json!({ "removed": removed, "freedBytes": freed_bytes }))
+}
