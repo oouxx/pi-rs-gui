@@ -93,6 +93,15 @@ export const MessageItem = memo(function MessageItem({
   const { t } = useI18n();
   const isLastAi = msg.role === "assistant" && isLast;
   const files = msg.attachments ?? [];
+  // A failed run can leave a step behind with only an empty text block: the
+  // bubble then holds the error alone, so it must not reserve room for blocks.
+  const hasBlocks = msg.blocks.some(
+    (b) =>
+      (b.type === "text" && !!b.text) ||
+      (b.type === "thinking" && !!b.thinking) ||
+      b.type === "toolCall" ||
+      b.type === "image",
+  );
   return (
     <motion.div
       className="group mx-auto w-full max-w-[760px]"
@@ -142,20 +151,17 @@ export const MessageItem = memo(function MessageItem({
               />
             ))}
         </div>
-      ) : msg.errorMessage ? (
-        <div className="border-destructive/25 bg-destructive/[0.06] text-destructive relative flex items-start gap-2 rounded-xl border px-4 py-3 text-[13.5px] leading-relaxed">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <div className="min-w-0 break-words whitespace-pre-wrap">
-            {msg.errorMessage}
-          </div>
-        </div>
       ) : (
-        /* Assistant answers are plain markdown, no bubble */
+        /* Assistant answers are plain markdown, no bubble. A failed turn keeps
+           whatever partial answer pi-rs stored: the error is appended after
+           the blocks instead of replacing them. */
         <div className="text-foreground relative text-[15px] leading-[1.75]">
-          <CopyButton
-            text={msg.content}
-            className="text-subtle-foreground hover:bg-muted hover:text-foreground absolute -top-1 right-1 rounded-md p-1 opacity-0 transition-opacity group-hover:opacity-100"
-          />
+          {msg.content && (
+            <CopyButton
+              text={msg.content}
+              className="text-subtle-foreground hover:bg-muted hover:text-foreground absolute -top-1 right-1 rounded-md p-1 opacity-0 transition-opacity group-hover:opacity-100"
+            />
+          )}
           {msg.blocks.length > 0 ? (
             msg.blocks.map((block, bi) => (
               <BlockRenderer
@@ -164,9 +170,21 @@ export const MessageItem = memo(function MessageItem({
                 streaming={streaming && isLastAi && bi === msg.blocks.length - 1}
               />
             ))
-          ) : streaming && isLastAi ? (
+          ) : !msg.errorMessage && streaming && isLastAi ? (
             <span className="bg-primary ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse rounded-full align-middle" />
           ) : null}
+          {msg.errorMessage && (
+            <div
+              className={`border-destructive/25 bg-destructive/[0.06] text-destructive flex items-start gap-2 rounded-xl border px-4 py-3 text-[13.5px] leading-relaxed ${
+                hasBlocks ? "mt-3" : ""
+              }`}
+            >
+              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <div className="min-w-0 break-words whitespace-pre-wrap">
+                {msg.errorMessage}
+              </div>
+            </div>
+          )}
           {msg.interrupted && (
             <div className="text-subtle-foreground mt-1.5 text-[12px]">
               {t("chat.stopped")}
