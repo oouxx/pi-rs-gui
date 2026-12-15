@@ -170,6 +170,20 @@ pub fn run() {
             commands::get_mcp_resources,
             commands::read_mcp_resource,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running pi-gui-rs");
+        .build(tauri::generate_context!())
+        .expect("error while building pi-gui-rs")
+        .run(|app_handle, event| {
+            // Quitting must tear down every actor (MCP servers are child
+            // processes without a Drop) and the terminal PTYs.
+            if let tauri::RunEvent::Exit = event {
+                let store = app_handle.state::<Arc<state::Store>>().inner().clone();
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        store.shutdown_all(),
+                    )
+                    .await;
+                });
+            }
+        });
 }

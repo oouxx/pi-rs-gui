@@ -157,7 +157,9 @@ pub enum SessionCommand {
         reply: oneshot::Sender<Vec<serde_json::Value>>,
     },
     /// Abort and terminate this actor (session close / delete).
-    Shutdown,
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// The actor task itself. Runs until the mailbox is closed (all senders
@@ -493,7 +495,7 @@ impl SessionActor {
                     .collect();
                 let _ = reply.send(items);
             }
-            SessionCommand::Shutdown => {
+            SessionCommand::Shutdown { reply } => {
                 let _ = tokio::time::timeout(ABORT_TIMEOUT, self.session.abort()).await;
                 // Extensions clean up after themselves, then the MCP servers are
                 // closed explicitly: dropping a connection does not kill its
@@ -505,9 +507,11 @@ impl SessionActor {
                 )
                 .await;
                 let _ = tokio::time::timeout(ABORT_TIMEOUT, self.session.dispose_inner()).await;
-                for connection in self.session.mcp_connections() {
-                    let _ = tokio::time::timeout(ABORT_TIMEOUT, connection.close()).await;
-                }
+                let connections = self.session.mcp_connections();
+                let closing = connections.iter().map(|connection| connection.close());
+                let _ = tokio::time::timeout(ABORT_TIMEOUT, futures::future::join_all(closing))
+                    .await;
+                let _ = reply.send(());
                 // Break out of the loop by ending the run.
                 // We cannot return from handle(), so mark by dropping cmd_rx.
                 self.cmd_rx.close();
@@ -583,25 +587,29 @@ impl SessionActor {
                         "LLM",
                         &format!("sid={sid} queue rejected: {message}"),
                     );
-                    let _ = app.emit(
-                        super::events::AGENT_EVENT,
-                        FrontendEvent {
-                            event_type: "queue_error".into(),
-                            session_id: sid.clone(),
-                            data: json!({ "message": message, "text": queued_text }),
-                        },
-                    );
+                    if store.is_selected(&sid) {
+                        let _ = app.emit(
+                            super::events::AGENT_EVENT,
+                            FrontendEvent {
+                                event_type: "queue_error".into(),
+                                session_id: sid.clone(),
+                                data: json!({ "message": message, "text": queued_text }),
+                            },
+                        );
+                    }
                     return;
                 }
                 write_line("LLM", &format!("sid={sid} run failed: {message}"));
-                let _ = app.emit(
-                    super::events::AGENT_EVENT,
-                    FrontendEvent {
-                        event_type: "run_error".into(),
-                        session_id: sid.clone(),
-                        data: json!({ "message": message }),
-                    },
-                );
+                if store.is_selected(&sid) {
+                    let _ = app.emit(
+                        super::events::AGENT_EVENT,
+                        FrontendEvent {
+                            event_type: "run_error".into(),
+                            session_id: sid.clone(),
+                            data: json!({ "message": message }),
+                        },
+                    );
+                }
                 // A failed run never emits `agent_end`; without this the
                 // sidebar keeps the session marked as running.
                 store
@@ -662,7 +670,7 @@ impl SessionActor {
                 }
                 None => build_display_transcript(&msgs),
             };
-            if !transcript.is_empty() {
+            if !transcript.is_empty() && store.is_selected(&sid) {
                 let _ = app.emit(
                     super::events::TRANSCRIPT_CHANGED,
                     &json!({
@@ -679,6 +687,9 @@ impl SessionActor {
 
     /// Emit the current transcript (used after compact).
     async fn emit_transcript(&self) {
+        if !self.store.is_selected(&self.session_id) {
+            return;
+        }
         let msgs = self.session.get_messages().await;
         let transcript = build_display_transcript(&msgs);
         if !transcript.is_empty() {

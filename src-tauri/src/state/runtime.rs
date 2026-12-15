@@ -31,6 +31,28 @@ const ACTOR_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1
 /// Hard cap on warm actors, least recently used evicted first.
 const MAX_WARM_ACTORS: usize = 8;
 
+/// How long to wait for a shutting-down actor to finish its teardown.
+const SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Event types the webview actually handles. Everything else only drives
+/// backend state (status flips) or diagnostics and never crosses IPC.
+const FRONTEND_EVENTS: &[&str] = &[
+    "message_start",
+    "text_delta",
+    "thinking_delta",
+    "toolcall_start",
+    "toolcall_delta",
+    "toolcall_end",
+    "message_done",
+    "message_end",
+    "tool_execution_start",
+    "tool_execution_update",
+    "tool_execution_end",
+    "queue_update",
+    "auto_retry_start",
+    "auto_retry_end",
+];
+
 impl Store {
     /// Build the runtime factory closure that creates AgentSessions.
     ///
@@ -107,13 +129,10 @@ impl Store {
                         })
                     });
 
-                    // Capture cwd/agent_dir before `services` is moved into
-                    // `create_agent_session_from_services`, which consumes it
-                    // without returning it. The runtime result still needs a
-                    // `services` value (used for `cwd()`/`agent_dir()`), so we
-                    // rebuild a fresh one for the result.
-                    let result_cwd = services.cwd.clone();
-                    let result_agent_dir = services.agent_dir.clone();
+                    // `create_agent_session_from_services` returns the
+                    // services it consumed, so the runtime result reuses them
+                    // instead of rebuilding (and rescanning resources for) a
+                    // second copy.
 
                     // Scoped models (Ctrl/Cmd+P cycling) come from the UI
                     // state, persisted in ui-state.json — pi-rs has no
@@ -165,7 +184,7 @@ impl Store {
                         .unwrap_or_default()
                     };
 
-                    let (session, _services, result) =
+                    let (session, services, result) =
                         create_agent_session_from_services(CreateAgentSessionFromServicesOptions {
                             services,
                             session_manager: params.session_manager,
@@ -189,17 +208,6 @@ impl Store {
                         .await
                         .expect("Failed to create agent session");
 
-                    let result_services =
-                        create_agent_session_services(CreateAgentSessionServicesOptions {
-                            cwd: result_cwd,
-                            agent_dir: Some(result_agent_dir),
-                            auth_storage: None,
-                            settings_manager: None,
-                            model_registry: None,
-                            resource_loader_options: None,
-                        })
-                        .await;
-
                     // Subscribe to events. The session id comes from the shared
                     // holder so import swaps keep it in sync.
                     let store2 = store.clone();
@@ -209,7 +217,9 @@ impl Store {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .clone();
-                        let (et, data) = serialize_session_event(&event);
+                        let Some((et, data)) = serialize_session_event(&event) else {
+                            return;
+                        };
                         // Status follows the RUN, not individual turns: a
                         // tool-calling run emits TurnEnd per round, so keying off
                         // `turn_end` made the sidebar flicker idle mid-run and
@@ -263,15 +273,18 @@ impl Store {
                                 .get("is_error")
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(false);
-                            let result_str = data
+                            let text: String = data
                                 .get("result")
-                                .and_then(|v| v.as_str().map(|s| s.to_string()))
-                                .unwrap_or_else(|| {
-                                    data.get("result")
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_default()
-                                });
-                            let snippet: String = result_str.chars().take(160).collect();
+                                .and_then(|r| r.get("content"))
+                                .and_then(|c| c.as_array())
+                                .map(|blocks| {
+                                    blocks
+                                        .iter()
+                                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let snippet: String = text.chars().take(160).collect();
                             write_line(
                                 "TOOL",
                                 &format!(
@@ -288,6 +301,14 @@ impl Store {
                                 ),
                             );
                         }
+                        // Background sessions keep running without a viewer:
+                        // only the selected session's events reach the webview.
+                        if !FRONTEND_EVENTS.contains(&et.as_str()) {
+                            return;
+                        }
+                        if !store2.is_selected(&sid) {
+                            return;
+                        }
                         let _ = a2.emit(
                             super::events::AGENT_EVENT,
                             FrontendEvent {
@@ -300,7 +321,7 @@ impl Store {
 
                     CreateAgentSessionRuntimeResult {
                         session,
-                        services: result_services,
+                        services,
                         diagnostics: vec![],
                         model_fallback_message: result.model_fallback_message,
                     }
@@ -364,6 +385,12 @@ impl Store {
         // pi-rs always builds a session with `one-at-a-time` queue modes and
         // only re-reads settings on reload, so apply the configured ones here.
         self.push_queue_modes(&sid).await;
+        // The cap used to be checked only by the 5-minute timer; visiting many
+        // sessions left every actor (and its MCP processes) alive until then.
+        let store = Arc::clone(self);
+        tokio::spawn(async move {
+            store.evict_idle_actors().await;
+        });
         Ok((sid, session_file))
     }
 
@@ -439,11 +466,39 @@ impl Store {
         self.ensure_actor(app, &sid).await
     }
 
-    /// Abort and destroy a session's actor (session delete).
+    /// Abort and destroy a session's actor (session delete, config restart,
+    /// idle eviction). Waits for the actor to finish its teardown so a new
+    /// actor for the same session cannot overlap the old one's MCP processes
+    /// or session file writes.
     pub async fn shutdown_actor(self: &Arc<Self>, session_id: &str) {
         if let Some(handle) = self.actors.remove(session_id).await {
-            let _ = handle.tx.send(SessionCommand::Shutdown);
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            if handle.tx.send(SessionCommand::Shutdown { reply }).is_ok() {
+                if tokio::time::timeout(SHUTDOWN_TIMEOUT, rx).await.is_err() {
+                    write_line(
+                        "SEL",
+                        &format!("sid={session_id} actor shutdown timed out"),
+                    );
+                }
+            }
         }
+    }
+
+    /// Tear down every actor and terminal (application exit).
+    pub async fn shutdown_all(self: &Arc<Self>) {
+        let ids: Vec<String> = self
+            .actors
+            .snapshot()
+            .await
+            .into_iter()
+            .map(|(sid, _)| sid)
+            .collect();
+        let shutdowns = ids.into_iter().map(|sid| {
+            let store = Arc::clone(self);
+            async move { store.shutdown_actor(&sid).await }
+        });
+        futures::future::join_all(shutdowns).await;
+        self.terminal_stop_all().await;
     }
 
     /// Drop actors that have been idle in the background. The selected session
@@ -489,9 +544,13 @@ impl Store {
                 .collect();
             victims.extend(extra);
         }
-        for sid in victims {
-            write_line("SEL", &format!("evicting idle actor sid={sid}"));
-            self.shutdown_actor(&sid).await;
-        }
+        let shutdowns = victims.into_iter().map(|sid| {
+            let store = Arc::clone(self);
+            async move {
+                write_line("SEL", &format!("evicting idle actor sid={sid}"));
+                store.shutdown_actor(&sid).await;
+            }
+        });
+        futures::future::join_all(shutdowns).await;
     }
 }

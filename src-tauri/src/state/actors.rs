@@ -35,6 +35,7 @@ impl ActorRegistry {
     pub async fn remove(&self, session_id: &str) -> Option<SessionHandle> {
         let handle = self.handles.lock().await.remove(session_id);
         self.last_used.lock().await.remove(session_id);
+        self.warmups.lock().await.remove(session_id);
         handle
     }
 
@@ -77,10 +78,23 @@ impl ActorRegistry {
         if old_id == new_id {
             return;
         }
-        let mut reg = self.handles.lock().await;
-        if let Some(handle) = reg.remove(old_id) {
-            reg.insert(new_id.to_string(), handle);
+        let moved = {
+            let mut reg = self.handles.lock().await;
+            match reg.remove(old_id) {
+                Some(handle) => {
+                    reg.insert(new_id.to_string(), handle);
+                    true
+                }
+                None => false,
+            }
+        };
+        if moved {
+            let mut last_used = self.last_used.lock().await;
+            if let Some(instant) = last_used.remove(old_id) {
+                last_used.insert(new_id.to_string(), instant);
+            }
         }
+        self.warmups.lock().await.remove(old_id);
     }
 
     /// Send a command to every registered actor, ignoring the reply.

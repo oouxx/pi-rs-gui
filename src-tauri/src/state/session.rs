@@ -2,9 +2,8 @@
 //!
 //! Session file I/O delegated to pi-rs `SessionManager`.
 
-use crate::state::{now_iso, DesktopState, SessionRecord};
+use crate::state::{DesktopState, SessionRecord};
 use pi_coding_agent::core::session_manager::SessionManager;
-use serde_json::json;
 
 /// Extract a short preview of the LAST message from a session file by reading
 /// only the file tail (cheap — no full JSONL parse). When the tail window
@@ -124,180 +123,45 @@ pub async fn scan_existing_sessions_async() -> Vec<SessionRecord> {
     records_from_infos(SessionManager::list_all(None).await)
 }
 
-/// Terminal stop reason of a persisted assistant message (files use camelCase,
-/// older files snake_case).
-fn message_stop_reason(message: &serde_json::Value) -> Option<&str> {
-    message
-        .get("stopReason")
-        .or_else(|| message.get("stop_reason"))
-        .and_then(|v| v.as_str())
-}
-
-/// Read transcript messages from a JSONL session file using pi-rs `SessionManager`.
+/// Read transcript messages from a JSONL session file.
+///
+/// The file entries are turned into `AgentMessage`s and rendered through the
+/// same builder as the live transcript, so images spill to disk and tool
+/// results keep their details/images instead of drifting from the actor path.
 pub fn read_transcript_from_file(
     path: &str,
     orphan_reason: Option<&str>,
 ) -> Vec<serde_json::Value> {
+    use pi_coding_agent::core::session_manager::SessionEntry;
+
     let session_dir = match std::path::PathBuf::from(path).parent() {
         Some(p) => p.to_string_lossy().to_string(),
         None => return vec![],
     };
     let mgr = SessionManager::new("", &session_dir, Some(path), false, None);
     let entries = mgr.get_entries();
-
-    // A stopped run reads differently from a crashed one.
-    let aborted = entries
+    let messages: Vec<pi_agent_core::types::AgentMessage> = entries
         .iter()
-        .rev()
-        .find_map(|entry| match entry {
-            SessionEntry::Message { message, .. }
-                if message.get("role").and_then(|r| r.as_str()) == Some("assistant") =>
-            {
-                Some(message_stop_reason(message) == Some("aborted"))
+        .filter_map(|entry| match entry {
+            SessionEntry::Message { message, .. } => {
+                serde_json::from_value(message.clone()).ok()
             }
             _ => None,
         })
-        .unwrap_or(false);
-    let orphan_reason = if aborted {
-        Some(crate::state::STOPPED_TOOL_MESSAGE)
-    } else {
-        orphan_reason
-    };
-
-    // First pass: collect tool results keyed by tool_call_id so we can merge
-    // them onto their corresponding toolCall blocks in the next pass.
-    use pi_coding_agent::core::session_manager::SessionEntry;
-    let mut tool_results: std::collections::HashMap<String, (String, bool)> =
-        std::collections::HashMap::new();
-    for entry in &entries {
-        if let SessionEntry::Message { message, .. } = entry {
-            if message.get("role").and_then(|r| r.as_str()) == Some("toolResult") {
-                // Session files use camelCase (`toolCallId` / `isError`); accept
-                // the snake_case spellings too so older files keep working.
-                let id = message
-                    .get("toolCallId")
-                    .or_else(|| message.get("tool_call_id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let is_error = message
-                    .get("isError")
-                    .or_else(|| message.get("is_error"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let text: String = message
-                    .get("content")
-                    .and_then(|c| c.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !id.is_empty() {
-                    tool_results.insert(id, (text, is_error));
-                }
-            }
-        }
+        .collect();
+    if messages.is_empty() {
+        return vec![];
     }
-
-    // Second pass: emit user/assistant messages with structured content blocks.
-    // Consecutive assistant messages (each step of a tool-calling run) are
-    // merged into one message (Claude Code style).
-    let mut messages: Vec<serde_json::Value> = Vec::new();
-    for entry in &entries {
-        if let SessionEntry::Message { message, .. } = entry {
-            let role = message.get("role").and_then(|r| r.as_str()).unwrap_or("");
-            if role != "user" && role != "assistant" {
-                continue;
-            }
-
-            // Build structured content blocks (clone so we can inject tool state).
-            let mut blocks = message.get("content").cloned().unwrap_or(json!([]));
-            // Handle legacy plain-string content by wrapping it as a text block.
-            if blocks.is_string() {
-                blocks = json!([{ "type": "text", "text": blocks }]);
-            }
-            if let Some(arr) = blocks.as_array_mut() {
-                for b in arr.iter_mut() {
-                    if b.get("type").and_then(|t| t.as_str()) == Some("toolCall") {
-                        if let Some(id) = b.get("id").and_then(|i| i.as_str()) {
-                            if let Some((result, is_error)) = tool_results.get(id) {
-                                b["status"] = json!(if *is_error { "error" } else { "success" });
-                                b["result"] = json!(result);
-                                b["isError"] = json!(is_error);
-                            } else if let Some(reason) = orphan_reason {
-                                // No actor is live for this file, so no result
-                                // will ever arrive: mark the call interrupted.
-                                b["status"] = json!("error");
-                                b["isError"] = json!(true);
-                                b["interrupted"] = json!(true);
-                                b["result"] = json!(reason);
-                            }
-                        }
-                    }
-                }
-            }
-
-            let text: String = blocks
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let interrupted =
-                role == "assistant" && message_stop_reason(message) == Some("aborted");
-
-            if role == "assistant" {
-                if let Some(last) = messages.last_mut() {
-                    if last.get("role").and_then(|r| r.as_str()) == Some("assistant") {
-                        // Merge: append this step's blocks and recompute text.
-                        if let Some(arr) = last.get_mut("content").and_then(|c| c.as_array_mut()) {
-                            if let Some(blocks_arr) = blocks.as_array() {
-                                arr.extend(blocks_arr.iter().cloned());
-                            }
-                        }
-                        if let Some(arr) = last.get("content").and_then(|c| c.as_array()) {
-                            let merged_text: String = arr
-                                .iter()
-                                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                                .collect();
-                            last["text"] = json!(merged_text);
-                        }
-                        if interrupted {
-                            last["interrupted"] = json!(true);
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            let ts = message
-                .get("timestamp")
-                .and_then(|t| t.as_i64())
-                .unwrap_or(0);
-            let ts_secs = ts as f64 / 1000.0;
-            let created = chrono::DateTime::from_timestamp(ts_secs as i64, 0)
-                .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-                .unwrap_or_else(now_iso);
-            let mut item = json!({
-                "id": format!("msg-{}", messages.len()),
-                "kind": "message",
-                "role": role,
-                "text": text,
-                "content": blocks,
-                "createdAt": created,
-            });
-            if interrupted {
-                item["interrupted"] = json!(true);
-            }
-            messages.push(item);
-        }
+    if crate::state::transcript_was_aborted(&messages) {
+        return crate::state::build_display_transcript_interrupted(
+            &messages,
+            crate::state::STOPPED_TOOL_MESSAGE,
+        );
     }
-    messages
+    match orphan_reason {
+        Some(reason) => crate::state::build_display_transcript_interrupted(&messages, reason),
+        None => crate::state::build_display_transcript(&messages),
+    }
 }
 
 /// Select a session by ID.
@@ -349,7 +213,7 @@ pub fn create_session_simple(state: &mut DesktopState, title: &str, cwd: Option<
         } else {
             title.to_string()
         },
-        updated_at: now_iso(),
+        updated_at: crate::state::now_iso(),
         preview: String::new(),
         status: "idle".to_string(),
         session_file: None,

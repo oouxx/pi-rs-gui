@@ -56,6 +56,9 @@ pub struct Store {
     pub actors: ActorRegistry,
     /// Embedded terminal sessions (one per dock tab, Chrome-tab style).
     pub terminals: tokio::sync::Mutex<Vec<crate::state::terminal::TerminalSession>>,
+    /// Sync mirror of `state.selected_session_id` for code that cannot await
+    /// the state lock (agent event callbacks filter on it).
+    selected: std::sync::Mutex<String>,
 }
 
 impl Store {
@@ -65,6 +68,7 @@ impl Store {
             state: Mutex::new(default_state()),
             actors: ActorRegistry::new(),
             terminals: tokio::sync::Mutex::new(vec![]),
+            selected: std::sync::Mutex::new(String::new()),
         })
     }
 
@@ -75,16 +79,26 @@ impl Store {
         let restored = ui::restore_state();
         let mut s = default_state();
         if !restored.selected_session_id.is_empty() {
-            s.selected_session_id = restored.selected_session_id;
+            s.selected_session_id = restored.selected_session_id.clone();
         }
         s.sessions = super::session::scan_existing_sessions();
         super::model::hydrate_global_settings(&mut s);
         s.revision += 1;
+        let selected = s.selected_session_id.clone();
         Arc::new(Self {
             state: Mutex::new(s),
             actors: ActorRegistry::new(),
             terminals: tokio::sync::Mutex::new(vec![]),
+            selected: std::sync::Mutex::new(selected),
         })
+    }
+
+    /// Whether `session_id` is the session the user is currently looking at.
+    pub fn is_selected(&self, session_id: &str) -> bool {
+        self.selected
+            .lock()
+            .map(|selected| selected.as_str() == session_id)
+            .unwrap_or(false)
     }
 
     pub async fn mutate<F>(self: &Arc<Self>, app: &AppHandle, f: F) -> DesktopState
@@ -97,15 +111,18 @@ impl Store {
         f(&mut state);
         state.revision += 1;
         let result = state.clone();
-        let _ = app.emit(super::events::STATE_CHANGED, &result);
+        let persist = result.selected_session_id != previous_selected
+            || result.global_model_settings.enabled_model_patterns != previous_patterns;
+        drop(state);
+        if let Ok(mut selected) = self.selected.lock() {
+            *selected = result.selected_session_id.clone();
+        }
         // `ui-state.json` stores the selected id + scoped-model patterns —
         // don't hit the disk for transient mutations (status flips, rename).
-        if result.selected_session_id != previous_selected
-            || result.global_model_settings.enabled_model_patterns != previous_patterns
-        {
+        let _ = app.emit(super::events::STATE_CHANGED, &result);
+        if persist {
             ui::persist_state(&result);
         }
-        drop(state);
         result
     }
 

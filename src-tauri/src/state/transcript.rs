@@ -18,20 +18,17 @@ struct ToolResultEntry {
     images: Vec<serde_json::Value>,
 }
 
-/// Serialize an AgentSessionEvent into a (type, data) pair for the frontend.
-/// Maps the core passthrough variants to their legacy frontend event types
-/// and forwards session-specific events under their own type.
-pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json::Value) {
-    match event {
+/// Serialize an AgentSessionEvent that the app actually consumes into a
+/// (type, data) pair. Events nothing reads return `None` so their (often
+/// large) payloads are never cloned into JSON.
+pub fn serialize_session_event(
+    event: &AgentSessionEvent,
+) -> Option<(String, serde_json::Value)> {
+    let pair = match event {
         AgentSessionEvent::AgentStart => ("agent_start".into(), json!({})),
         AgentSessionEvent::AgentEnd { will_retry, .. } => (
             "agent_end".into(),
             json!({ "will_retry": will_retry }),
-        ),
-        AgentSessionEvent::TurnStart => ("turn_start".into(), json!({})),
-        AgentSessionEvent::TurnEnd { message, .. } => (
-            "turn_end".into(),
-            json!({ "message": message }),
         ),
         AgentSessionEvent::MessageStart { message } => {
             ("message_start".into(), json!({"message": message}))
@@ -92,7 +89,7 @@ pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json
                 // Start / TextStart / TextEnd / ThinkingStart / ThinkingEnd
                 // carry the full partial — message_start/message_end anchor the
                 // message and the deltas carry the content, so these are no-ops.
-                _ => ("message_update_ignored".into(), json!({})),
+                _ => return None,
             }
         }
         AgentSessionEvent::MessageEnd { message } => {
@@ -101,19 +98,19 @@ pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json
         AgentSessionEvent::ToolExecutionStart {
             tool_call_id,
             tool_name,
-            args,
+            ..
         } => (
             "tool_execution_start".into(),
-            json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "args": args}),
+            json!({"tool_call_id": tool_call_id, "tool_name": tool_name}),
         ),
         AgentSessionEvent::ToolExecutionUpdate {
             tool_call_id,
             tool_name,
-            args,
             partial_result,
+            ..
         } => (
             "tool_execution_update".into(),
-            json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "args": args, "partial_result": partial_result}),
+            json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "partial_result": partial_result}),
         ),
         AgentSessionEvent::ToolExecutionEnd {
             tool_call_id,
@@ -123,49 +120,22 @@ pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json
         } => {
             let mut result = result.clone();
             image_cache::spill_content(&mut result);
+            if tool_name == "subagent" {
+                if let Some(details) = result.get_mut("details") {
+                    shrink_subagent_details(details);
+                }
+            }
             (
                 "tool_execution_end".into(),
                 json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "result": result, "is_error": is_error}),
             )
         }
-        // ── Session-specific events ──
-        AgentSessionEvent::AgentSettled => ("agent_settled".into(), json!({})),
         AgentSessionEvent::QueueUpdate {
             steering,
             follow_up,
         } => (
             "queue_update".into(),
             json!({"steering": steering, "follow_up": follow_up}),
-        ),
-        AgentSessionEvent::CompactionStart { reason } => {
-            ("compaction_start".into(), json!({"reason": reason}))
-        }
-        AgentSessionEvent::EntryAppended { entry } => {
-            ("entry_appended".into(), json!({"entry": entry}))
-        }
-        AgentSessionEvent::SessionInfoChanged { name } => {
-            ("session_info_changed".into(), json!({"name": name}))
-        }
-        AgentSessionEvent::ModelSelect {
-            model,
-            previous_model,
-            source,
-        } => (
-            "model_select".into(),
-            json!({"model": model, "previous_model": previous_model, "source": source}),
-        ),
-        AgentSessionEvent::ThinkingLevelChanged { level } => {
-            ("thinking_level_changed".into(), json!({"level": level}))
-        }
-        AgentSessionEvent::CompactionEnd {
-            reason,
-            result,
-            aborted,
-            will_retry,
-            error_message,
-        } => (
-            "compaction_end".into(),
-            json!({"reason": reason, "result": result, "aborted": aborted, "will_retry": will_retry, "error_message": error_message}),
         ),
         AgentSessionEvent::AutoRetryStart {
             attempt,
@@ -184,26 +154,52 @@ pub fn serialize_session_event(event: &AgentSessionEvent) -> (String, serde_json
             "auto_retry_end".into(),
             json!({"success": success, "attempt": attempt, "final_error": final_error}),
         ),
-        AgentSessionEvent::SummarizationRetryScheduled {
-            attempt,
-            max_attempts,
-            delay_ms,
-            error_message,
-        } => (
-            "summarization_retry_scheduled".into(),
-            json!({"attempt": attempt, "max_attempts": max_attempts, "delay_ms": delay_ms, "error_message": error_message}),
-        ),
-        AgentSessionEvent::SummarizationRetryAttemptStart { source, reason } => (
-            "summarization_retry_attempt_start".into(),
-            json!({"source": source, "reason": reason}),
-        ),
-        AgentSessionEvent::SummarizationRetryFinished {} => {
-            ("summarization_retry_finished".into(), json!({}))
+        _ => return None,
+    };
+    Some(pair)
+}
+
+/// Keep only the last assistant message that carries text in every subagent
+/// result: the UI reads nothing else out of `messages`, while the full nested
+/// conversation can be megabytes per tool call.
+fn shrink_subagent_details(details: &mut serde_json::Value) {
+    let Some(results) = details
+        .get_mut("results")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for result in results {
+        let Some(messages) = result
+            .get_mut("messages")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            continue;
+        };
+        let keep = messages.iter().rposition(|message| {
+            if message.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+                return false;
+            }
+            match message.get("content") {
+                Some(serde_json::Value::String(text)) => !text.is_empty(),
+                Some(serde_json::Value::Array(blocks)) => blocks.iter().any(|block| {
+                    block.get("type").and_then(serde_json::Value::as_str) == Some("text")
+                        && block
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .map_or(false, |text| !text.is_empty())
+                }),
+                _ => false,
+            }
+        });
+        match keep {
+            Some(index) => {
+                let last = messages[index].clone();
+                messages.clear();
+                messages.push(last);
+            }
+            None => messages.clear(),
         }
-        AgentSessionEvent::BashExecutionUpdate { id, delta } => (
-            "bash_execution_update".into(),
-            json!({"id": id, "delta": delta}),
-        ),
     }
 }
 
@@ -261,6 +257,7 @@ fn build_display_transcript_inner(
     for msg in msgs {
         if let AgentMessage::ToolResult {
             tool_call_id,
+            tool_name,
             content,
             is_error,
             details,
@@ -289,12 +286,16 @@ fn build_display_transcript_inner(
                 })
                 .collect();
             image_cache::spill_blocks(&mut images);
+            let mut details = details.clone();
+            if tool_name == "subagent" {
+                shrink_subagent_details(&mut details);
+            }
             tool_results.insert(
                 tool_call_id.clone(),
                 ToolResultEntry {
                     text,
                     is_error: *is_error,
-                    details: details.clone(),
+                    details,
                     images,
                 },
             );

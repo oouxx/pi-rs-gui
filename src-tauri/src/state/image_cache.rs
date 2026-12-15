@@ -62,20 +62,20 @@ pub fn spill_block(block: &mut Value) {
         return;
     }
     if object.get("path").and_then(Value::as_str).is_none() {
-        let data = object
-            .get("data")
-            .and_then(Value::as_str)
-            .map(str::to_string);
         let mime = object
             .get("mimeType")
             .or_else(|| object.get("mime_type"))
             .and_then(Value::as_str)
             .unwrap_or(DEFAULT_MIME)
             .to_string();
-        if let Some(data) = data {
-            if let Some(path) = spill(&data, &mime) {
-                object.remove("data");
-                object.insert("path".to_string(), Value::String(path));
+        if let Some(Value::String(data)) = object.remove("data") {
+            match spill(&data, &mime) {
+                Some(path) => {
+                    object.insert("path".to_string(), Value::String(path));
+                }
+                None => {
+                    object.insert("data".to_string(), Value::String(data));
+                }
             }
         }
     }
