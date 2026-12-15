@@ -154,6 +154,8 @@ function TerminalInstance({ sessionId }: { sessionId: string }) {
     // gap: routeTerminalOutput appends to the log synchronously, and this
     // whole block runs without awaiting between writeLog and subscribe.
     writeLog(sessionId, term);
+    let pendingChars = 0;
+    const MAX_PENDING_CHARS = 2_000_000;
     const unsub = subscribeTerminal(sessionId, (data) => {
       // Flip the placeholder exactly once; React bails on identical state so
       // subsequent per-chunk writes don't re-render the component.
@@ -161,7 +163,15 @@ function TerminalInstance({ sessionId }: { sessionId: string }) {
         hasOutputRef.current = true;
         setHasOutput(true);
       }
-      term.write(data);
+      // xterm parses asynchronously and buffers whatever is queued; a runaway
+      // producer (`yes`, `cat` of a huge file) would grow that buffer without
+      // bound. Drop chunks while the parser is far behind.
+      if (pendingChars > MAX_PENDING_CHARS) return;
+      const length = data.length;
+      pendingChars += length;
+      term.write(data, () => {
+        pendingChars -= length;
+      });
     });
 
     // Sync the PTY size with the current xterm viewport (immediate for the

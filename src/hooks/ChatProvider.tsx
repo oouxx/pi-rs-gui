@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
-import { useChat, useChatSync } from "./useChat";
+import { useChatShell, useChatSync } from "./useChat";
 
-export type ChatApi = ReturnType<typeof useChat>;
+export type ChatApi = ReturnType<typeof useChatShell>;
 
 const ChatContext = createContext<ChatApi | null>(null);
 
@@ -11,7 +11,7 @@ const ChatContext = createContext<ChatApi | null>(null);
  */
 export function ChatProvider({ children }: { children: ReactNode }) {
   useChatSync();
-  const chat = useChat();
+  const chat = useChatShell();
   return <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>;
 }
 

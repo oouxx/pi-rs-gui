@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { expand, FAST_TRANSITION, PANEL_TRANSITION } from "@/lib/motion";
@@ -139,6 +139,35 @@ function formatElapsed(ms: number): string {
   const m = Math.floor(totalSecs / 60);
   const s = Math.floor(totalSecs % 60);
   return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+/** Running timer in its own component: the 100ms tick must not re-render the
+ *  whole card (and with it args JSON / diff / result parsing). */
+function Elapsed({ running }: { running: boolean }) {
+  const startedAtRef = useRef<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (running) {
+      startedAtRef.current ??= Date.now();
+      setElapsedMs(0);
+      const id = setInterval(() => {
+        setElapsedMs(Date.now() - (startedAtRef.current ?? Date.now()));
+      }, 100);
+      return () => clearInterval(id);
+    }
+    if (startedAtRef.current !== null) {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }
+    return undefined;
+  }, [running]);
+
+  if (elapsedMs === null) return null;
+  return (
+    <span className="text-subtle-foreground text-[11px] tabular-nums">
+      {formatElapsed(elapsedMs)}
+    </span>
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -477,10 +506,14 @@ function CodeText({
 function ToolImages({ images }: { images?: ContentBlock[] }) {
   const { t } = useI18n();
   const [preview, setPreview] = useState<string | null>(null);
-  const sources = (images ?? [])
-    .filter((block) => block.type === "image")
-    .map(imageSrc)
-    .filter(Boolean);
+  const sources = useMemo(
+    () =>
+      (images ?? [])
+        .filter((block) => block.type === "image")
+        .map(imageSrc)
+        .filter(Boolean),
+    [images],
+  );
 
   useEffect(() => {
     if (!preview) return undefined;
@@ -970,7 +1003,7 @@ function ReadBlock({
   argsStr: string;
   onOpen?: () => void;
 }) {
-  const lines = result ? result.split("\n") : [];
+  const lines = useMemo(() => (result ? result.split("\n") : []), [result]);
   const preview = result ? lines.slice(0, 8).join("\n") : resultPreview;
   const more = lines.length > 8;
   const language = languageFromPath(path);
@@ -1022,8 +1055,11 @@ function GrepBlock({
   onOpenFile: (path: string) => void;
 }) {
   const { t } = useI18n();
-  const matches = grepMatches(result);
-  const matchCount = matches.filter((match) => !match.context).length;
+  const matches = useMemo(() => grepMatches(result), [result]);
+  const matchCount = useMemo(
+    () => matches.filter((match) => !match.context).length,
+    [matches],
+  );
   return (
     <div className="border-hairline bg-muted/50 mt-1 overflow-hidden rounded-xl border">
       <div className="border-hairline flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b px-3 py-1.5 text-[11px]">
@@ -1120,7 +1156,7 @@ function ListBlock({
   argsStr: string;
 }) {
   const { t } = useI18n();
-  const entries = listEntries(result);
+  const entries = useMemo(() => listEntries(result), [result]);
   return (
     <div className="border-hairline bg-muted/50 mt-1 overflow-hidden rounded-xl border">
       <div className="border-hairline flex items-center gap-2 border-b px-3 py-1.5">
@@ -1205,7 +1241,7 @@ function DiffBlock({
   effError: boolean;
   onOpen?: () => void;
 }) {
-  const stats = diffStats(diffText);
+  const stats = useMemo(() => diffStats(diffText), [diffText]);
   return (
     <div className="border-hairline bg-muted/50 mt-1 overflow-hidden rounded-xl border">
       <PathRow
@@ -1244,50 +1280,25 @@ export default function ToolCallCard({
   const { toast } = useToast();
   const { t } = useI18n();
   const [showDetails, setShowDetails] = useState(false);
-  // Elapsed timer — the TS original's TUI re-renders every second while a
-  // tool runs (`renderResult` setInterval + `Elapsed X.Xs`), so the status
-  // line keeps moving even when a command produces no output (e.g. a hung
-  // `git clone`). The ACP layer sends no heartbeats (pi-acp doesn't either),
-  // so the client clocks it locally.
-  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
-  const startedAtRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (status === "running") {
-      startedAtRef.current ??= Date.now();
-      setElapsedMs(0);
-      const id = setInterval(() => {
-        setElapsedMs(Date.now() - (startedAtRef.current ?? Date.now()));
-      }, 100);
-      return () => clearInterval(id);
-    }
-    if (startedAtRef.current !== null) {
-      // Done/failed: freeze the total duration (TS original's `Took X.Xs`).
-      setElapsedMs(Date.now() - startedAtRef.current);
-    }
-    return undefined;
-  }, [status]);
 
   const meta = TOOL_META[name] ?? DEFAULT_META;
-  const summary = summarizeArgs(name, args);
-  const argsStr = args
-    ? typeof args === "string"
-      ? args
-      : JSON.stringify(args, null, 2)
-    : "";
+  const summary = useMemo(() => summarizeArgs(name, args), [name, args]);
+  const argsStr = useMemo(
+    () => (args ? (typeof args === "string" ? args : JSON.stringify(args, null, 2)) : ""),
+    [args],
+  );
   const st = STATUS_META[status ?? ""] ?? IDLE_META;
   const effError = isError || status === "error";
 
-  const resultPreview = result
-    ? result.length > 240
-      ? result.slice(0, 240) + "…"
-      : result
-    : "";
+  const resultPreview = useMemo(
+    () => (result ? (result.length > 240 ? result.slice(0, 240) + "…" : result) : ""),
+    [result],
+  );
   // Bash output grows while the command runs; throttle the highlighted render
   // so a chatty command cannot stall the frame.
   const bashOutput = useThrottledText(result ?? "", status === "running");
-  const diff = diffFor(name, args, details);
-  const argsRecord = asRecord(args);
+  const diff = useMemo(() => diffFor(name, args, details), [name, args, details]);
+  const argsRecord = useMemo(() => asRecord(args), [args]);
   const filePath =
     typeof argsRecord?.path === "string"
       ? argsRecord.path
@@ -1295,9 +1306,18 @@ export default function ToolCallCard({
         ? argsRecord.file_path
         : "";
 
-  const webItems = name === "web_search" ? webSearchItems(details) : [];
-  const webFetch = name === "web_fetch" ? webFetchInfo(details) : null;
-  const subagent = name === "subagent" ? subagentItems(args, details) : null;
+  const webItems = useMemo(
+    () => (name === "web_search" ? webSearchItems(details) : []),
+    [name, details],
+  );
+  const webFetch = useMemo(
+    () => (name === "web_fetch" ? webFetchInfo(details) : null),
+    [name, details],
+  );
+  const subagent = useMemo(
+    () => (name === "subagent" ? subagentItems(args, details) : null),
+    [name, args, details],
+  );
   const title =
     name === "web_search"
       ? t("tool.webSearch")
@@ -1353,11 +1373,7 @@ export default function ToolCallCard({
           <span className="text-subtle-foreground text-[11px]">
             {t(st.labelKey)}
           </span>
-          {elapsedMs !== null && (
-            <span className="text-subtle-foreground text-[11px] tabular-nums">
-              {formatElapsed(elapsedMs)}
-            </span>
-          )}
+          <Elapsed running={status === "running"} />
         </span>
       </div>
 

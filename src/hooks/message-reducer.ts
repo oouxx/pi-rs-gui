@@ -140,31 +140,27 @@ function ensureIndex(blocks: ContentBlock[], idx: number): void {
   }
 }
 
-/** Apply one streaming delta to the last assistant bubble. */
-export function applyDelta(prev: DisplayMessage[], d: StreamDelta): DisplayMessage[] {
-  if (prev.length === 0) return prev;
-  const last = prev[prev.length - 1];
-  if (last.role !== "assistant") return prev;
+/** Apply one streaming delta to `blocks` in place. Returns true when changed. */
+function applyDeltaToBlocks(blocks: ContentBlock[], d: StreamDelta): boolean {
   const { contentIndex, delta } = d.data;
   // Steps of a tool-calling run are merged into one message; each step's
   // deltas are offset by the block index where the step started.
   const idx = (d.offset ?? 0) + (contentIndex ?? 0);
-  const blocks = [...last.blocks];
 
   switch (d.event_type) {
     case "text_delta": {
-      if (typeof delta !== "string" || !delta) return prev;
+      if (typeof delta !== "string" || !delta) return false;
       ensureIndex(blocks, idx);
       const b = blocks[idx];
       blocks[idx] = { type: "text", text: (b?.text ?? "") + delta };
-      return [...prev.slice(0, -1), { ...last, blocks, content: blocksToText(blocks) }];
+      return true;
     }
     case "thinking_delta": {
-      if (typeof delta !== "string" || !delta) return prev;
+      if (typeof delta !== "string" || !delta) return false;
       ensureIndex(blocks, idx);
       const b = blocks[idx];
       blocks[idx] = { type: "thinking", thinking: (b?.thinking ?? "") + delta };
-      return [...prev.slice(0, -1), { ...last, blocks }];
+      return true;
     }
     case "toolcall_start": {
       const src = (d.data.partial?.content?.[contentIndex ?? 0] ??
@@ -176,20 +172,20 @@ export function applyDelta(prev: DisplayMessage[], d: StreamDelta): DisplayMessa
         name: src.name ?? "tool",
         arguments: "",
       };
-      return [...prev.slice(0, -1), { ...last, blocks }];
+      return true;
     }
     case "toolcall_delta": {
-      if (typeof delta !== "string" || !delta) return prev;
+      if (typeof delta !== "string" || !delta) return false;
       const b = blocks[idx];
-      if (!b || b.type !== "toolCall") return prev;
+      if (!b || b.type !== "toolCall") return false;
       const prevArgs =
         typeof b.arguments === "string" ? b.arguments : JSON.stringify(b.arguments ?? "");
       blocks[idx] = { ...b, arguments: prevArgs + delta };
-      return [...prev.slice(0, -1), { ...last, blocks }];
+      return true;
     }
     case "toolcall_end": {
       const toolCall = d.data.toolCall;
-      if (!toolCall) return prev;
+      if (!toolCall) return false;
       ensureIndex(blocks, idx);
       blocks[idx] = {
         type: "toolCall",
@@ -197,20 +193,41 @@ export function applyDelta(prev: DisplayMessage[], d: StreamDelta): DisplayMessa
         name: toolCall.name ?? "tool",
         arguments: toolCall.arguments ?? {},
       };
-      return [...prev.slice(0, -1), { ...last, blocks }];
+      return true;
     }
     default:
-      return prev;
+      return false;
   }
 }
 
+/** Apply one streaming delta to the last assistant bubble. */
+export function applyDelta(prev: DisplayMessage[], d: StreamDelta): DisplayMessage[] {
+  if (prev.length === 0) return prev;
+  const last = prev[prev.length - 1];
+  if (last.role !== "assistant") return prev;
+  const blocks = [...last.blocks];
+  if (!applyDeltaToBlocks(blocks, d)) return prev;
+  return [...prev.slice(0, -1), { ...last, blocks, content: blocksToText(blocks) }];
+}
+
+/**
+ * Apply a frame's worth of deltas with a single block-list copy and a single
+ * flattened-text rebuild (per-delta copies made long streams quadratic).
+ */
 export function applyDeltaBatch(
   prev: DisplayMessage[],
   deltas: StreamDelta[],
 ): DisplayMessage[] {
-  let out = prev;
-  for (const d of deltas) out = applyDelta(out, d);
-  return out;
+  if (prev.length === 0 || deltas.length === 0) return prev;
+  const last = prev[prev.length - 1];
+  if (last.role !== "assistant") return prev;
+  const blocks = [...last.blocks];
+  let changed = false;
+  for (const d of deltas) {
+    changed = applyDeltaToBlocks(blocks, d) || changed;
+  }
+  if (!changed) return prev;
+  return [...prev.slice(0, -1), { ...last, blocks, content: blocksToText(blocks) }];
 }
 
 /**

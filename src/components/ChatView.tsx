@@ -45,7 +45,7 @@ import {
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import ThinkingLevelSelect from "@/components/ThinkingLevelSelect";
 import { canonicalThinkingLevel } from "@/lib/thinking-levels";
-import { useChatContext } from "@/hooks/ChatProvider";
+import { useChat } from "@/hooks/useChat";
 import { useThreadSearch } from "@/hooks/use-thread-search";
 import { setThemePreference } from "@/hooks/useTheme";
 import { matchesBinding, useKeybindings } from "@/lib/keybindings";
@@ -120,7 +120,7 @@ export default function ChatView({
     retrying,
     activeSessionId,
     activeSessionCwd,
-  } = useChatContext();
+  } = useChat();
   const { toast } = useToast();
   const { bindings } = useKeybindings();
   const { t } = useI18n();

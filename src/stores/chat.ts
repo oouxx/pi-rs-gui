@@ -74,11 +74,21 @@ let switchingRef = false;
 // (consecutive steps of a tool-calling run render as one bubble).
 let stepOffset = 0;
 // Streaming delta batching: accumulate deltas and flush once per rAF so
-// multiple tokens within a frame trigger a single render.
+// multiple tokens within a frame trigger a single render. A timer backs the
+// rAF up: a hidden/occluded window pauses rAF, and without it the queue grew
+// for the whole turn.
 let deltaQueue: StreamDelta[] = [];
 let deltaRaf: number | null = null;
+let deltaTimer: number | null = null;
 function flushDeltas() {
-  deltaRaf = null;
+  if (deltaRaf !== null) {
+    cancelAnimationFrame(deltaRaf);
+    deltaRaf = null;
+  }
+  if (deltaTimer !== null) {
+    clearTimeout(deltaTimer);
+    deltaTimer = null;
+  }
   if (deltaQueue.length === 0) return;
   const batch = deltaQueue;
   deltaQueue = [];
@@ -89,12 +99,17 @@ function flushDeltas() {
 
 function queueDelta(event_type: string, data: AgentEventPayload["data"]) {
   deltaQueue.push({ event_type, data, offset: stepOffset });
-  if (deltaRaf === null) deltaRaf = requestAnimationFrame(flushDeltas);
+  if (deltaRaf === null) {
+    deltaRaf = requestAnimationFrame(flushDeltas);
+    deltaTimer = window.setTimeout(flushDeltas, 200);
+  }
 }
 
 function dropQueuedDeltas() {
   if (deltaRaf !== null) cancelAnimationFrame(deltaRaf);
+  if (deltaTimer !== null) clearTimeout(deltaTimer);
   deltaRaf = null;
+  deltaTimer = null;
   deltaQueue = [];
 }
 
@@ -504,6 +519,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!rawBlocks) return;
       const blocks = toBlocks(rawBlocks);
       const { errorMessage, interrupted } = terminalFlags(msg);
+      // The snapshot already carries everything the queued deltas would add;
+      // leaving them queued would append the tail a second time.
+      dropQueuedDeltas();
       set((state) => ({
         messages: replaceAssistantStep(
           state.messages,
@@ -785,6 +803,28 @@ export function useChat() {
       loading: state.loading,
       queued: state.queued,
       retrying: state.retrying,
+    })),
+  );
+}
+
+/**
+ * Store view for the app shell: everything except `messages`/`streaming`,
+ * which change on every streaming frame. Keeping them out of the shared
+ * context stops the sidebar from re-rendering at 60fps while a turn streams.
+ */
+export function useChatShell() {
+  return useChatStore(
+    useShallow((state) => ({
+      sessions: state.sessions,
+      activeSessionId: state.activeSessionId,
+      activeSessionCwd: state.activeSessionId
+        ? (state.sessions.find((s) => s.id === state.activeSessionId)?.cwd ?? null)
+        : null,
+      selectSession: state.selectSession,
+      createSession: state.createSession,
+      deleteSession: state.deleteSession,
+      reloadTranscript: state.reloadTranscript,
+      loading: state.loading,
     })),
   );
 }
