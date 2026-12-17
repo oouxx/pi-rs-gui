@@ -115,7 +115,19 @@ fn records_from_infos(
 /// call sites must use [`scan_existing_sessions_async`] instead: blocking a
 /// tokio worker while scanning every session file stalls all other tasks.
 pub fn scan_existing_sessions() -> Vec<SessionRecord> {
-    records_from_infos(futures::executor::block_on(SessionManager::list_all(None)))
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => records_from_infos(runtime.block_on(SessionManager::list_all(None))),
+        Err(error) => {
+            crate::state::logging::write_line(
+                "SESS",
+                &format!("cannot build runtime to scan sessions: {error}"),
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// Async variant used from runtime paths (import/select).
