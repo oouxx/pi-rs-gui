@@ -325,13 +325,14 @@ fn apply_delta_to_blocks(blocks: &mut Vec<Block>, delta: &StreamDelta) -> bool {
                 return false;
             };
             ensure_index(blocks, index);
-            let previous = match &blocks[index] {
-                Block::Text { text } => text.clone(),
-                _ => String::new(),
-            };
-            blocks[index] = Block::Text {
-                text: previous + text,
-            };
+            match &mut blocks[index] {
+                Block::Text { text: current } => current.push_str(text),
+                other => {
+                    *other = Block::Text {
+                        text: text.to_string(),
+                    };
+                }
+            }
             true
         }
         "thinking_delta" => {
@@ -339,13 +340,14 @@ fn apply_delta_to_blocks(blocks: &mut Vec<Block>, delta: &StreamDelta) -> bool {
                 return false;
             };
             ensure_index(blocks, index);
-            let previous = match &blocks[index] {
-                Block::Thinking { thinking } => thinking.clone(),
-                _ => String::new(),
-            };
-            blocks[index] = Block::Thinking {
-                thinking: previous + text,
-            };
+            match &mut blocks[index] {
+                Block::Thinking { thinking } => thinking.push_str(text),
+                other => {
+                    *other = Block::Thinking {
+                        thinking: text.to_string(),
+                    };
+                }
+            }
             true
         }
         "toolcall_start" => {
@@ -385,12 +387,15 @@ fn apply_delta_to_blocks(blocks: &mut Vec<Block>, delta: &StreamDelta) -> bool {
             let Some(Block::ToolCall(call)) = blocks.get_mut(index) else {
                 return false;
             };
-            let previous = match &call.arguments {
-                Value::String(s) => s.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            call.arguments = Value::String(previous + text);
+            match &mut call.arguments {
+                Value::String(current) => current.push_str(text),
+                Value::Null => call.arguments = Value::String(text.to_string()),
+                other => {
+                    let mut merged = other.to_string();
+                    merged.push_str(text);
+                    call.arguments = Value::String(merged);
+                }
+            }
             true
         }
         "toolcall_end" => {
@@ -479,16 +484,16 @@ pub fn drop_assistant_step(messages: &mut Vec<DisplayMessage>, offset: usize) {
     if last.role != Role::Assistant {
         return;
     }
-    let mut blocks = last.blocks.clone();
-    blocks.truncate(offset);
-    if blocks.is_empty() {
+    let keep = offset.min(last.blocks.len());
+    if keep == 0 {
         messages.pop();
         return;
     }
-    let content = blocks_to_text(&blocks);
-    let last = messages.last_mut().unwrap();
-    last.blocks = blocks;
-    last.content = content;
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    last.blocks.truncate(keep);
+    last.content = blocks_to_text(&last.blocks);
     last.error_message = None;
     last.interrupted = false;
 }
@@ -551,48 +556,50 @@ pub fn apply_tool_execution(messages: &mut [DisplayMessage], event: &ToolExecuti
     else {
         return;
     };
-    let Block::ToolCall(block) = &target.blocks[index] else {
+    let Block::ToolCall(block) = &mut target.blocks[index] else {
         return;
     };
-    let mut next = block.clone();
     if let Some(id) = event.id.clone().filter(|id| !id.is_empty()) {
-        next.id = Some(id);
+        block.id = Some(id);
     }
     match event.phase {
-        "start" => next.status = Some(ToolStatus::Running),
+        "start" => block.status = Some(ToolStatus::Running),
         "update" => {
-            let partial = event.partial.clone().unwrap_or_default();
+            let partial = event.partial.as_deref().unwrap_or("");
             if !partial.is_empty() {
-                let previous = block.result.clone().unwrap_or_default();
-                let merged = if partial.starts_with(&previous) {
-                    partial
-                } else {
-                    previous + &partial
+                let mut merged = match block.result.take() {
+                    Some(previous) if partial.starts_with(&previous) => partial.to_string(),
+                    Some(mut previous) => {
+                        previous.push_str(partial);
+                        previous
+                    }
+                    None => partial.to_string(),
                 };
-                next.result = Some(if merged.chars().count() > MAX_STREAMED_RESULT_CHARS {
-                    let skip = merged.chars().count() - MAX_STREAMED_RESULT_CHARS;
-                    merged.chars().skip(skip).collect()
-                } else {
-                    merged
-                });
+                if merged.len() > MAX_STREAMED_RESULT_CHARS {
+                    let chars = merged.chars().count();
+                    if chars > MAX_STREAMED_RESULT_CHARS {
+                        let skip = chars - MAX_STREAMED_RESULT_CHARS;
+                        merged = merged.chars().skip(skip).collect();
+                    }
+                }
+                block.result = Some(merged);
             }
         }
         "end" => {
-            next.status = Some(if event.is_error {
+            block.status = Some(if event.is_error {
                 ToolStatus::Error
             } else {
                 ToolStatus::Success
             });
-            next.result = Some(event.result.clone().unwrap_or_default());
-            next.is_error = event.is_error;
-            next.details = event.details.clone();
+            block.result = Some(event.result.clone().unwrap_or_default());
+            block.is_error = event.is_error;
+            block.details = event.details.clone();
             if !event.images.is_empty() {
-                next.images = event.images.clone();
+                block.images = event.images.clone();
             }
         }
-        _ => return,
+        _ => {}
     }
-    target.blocks[index] = Block::ToolCall(next);
 }
 
 /// Replace the current assistant step's blocks with the authoritative snapshot
@@ -648,10 +655,8 @@ pub fn replace_assistant_step(
             })
         })
         .collect();
-    let mut merged = last.blocks.clone();
-    merged.truncate(start);
-    merged.extend(carried);
-    last.blocks = merged;
+    last.blocks.truncate(start);
+    last.blocks.extend(carried);
     last.content = blocks_to_text(&last.blocks);
     if error_message.is_some() {
         last.error_message = error_message;

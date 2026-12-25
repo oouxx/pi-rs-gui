@@ -1,6 +1,7 @@
 //! Transcript rendering: message bubbles, markdown text, thinking blocks and
 //! tool-call cards. Rendering is driven from [`crate::ui::chat::ChatView`].
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -19,6 +20,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 use crate::chat_model::{
     Attachment, Block, DisplayMessage, ImageBlock, Role, ToolCallBlock, ToolStatus,
@@ -45,14 +47,13 @@ fn as_record(value: &Value) -> Option<&serde_json::Map<String, Value>> {
     value.as_object()
 }
 
-fn parse_args(args: &Value) -> Value {
+fn parse_args(args: &Value) -> Cow<'_, Value> {
     if let Some(text) = args.as_str() {
         if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-            return parsed;
+            return Cow::Owned(parsed);
         }
-        return Value::String(text.to_string());
     }
-    args.clone()
+    Cow::Borrowed(args)
 }
 
 fn str_field(record: &serde_json::Map<String, Value>, key: &str) -> String {
@@ -66,10 +67,9 @@ fn str_field(record: &serde_json::Map<String, Value>, key: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn summarize_args(name: &str, args: &Value) -> String {
-    let parsed = parse_args(args);
-    let Some(record) = as_record(&parsed) else {
-        return match &parsed {
+fn summarize_parsed(name: &str, parsed: &Value) -> String {
+    let Some(record) = as_record(parsed) else {
+        return match parsed {
             Value::String(text) => ellipsize(text, 200),
             other => ellipsize(&other.to_string(), 200),
         };
@@ -148,9 +148,8 @@ fn args_json(args: &Value) -> String {
     }
 }
 
-fn file_path(args: &Value) -> String {
-    let parsed = parse_args(args);
-    let Some(record) = as_record(&parsed) else {
+fn file_path(parsed: &Value) -> String {
+    let Some(record) = as_record(parsed) else {
         return String::new();
     };
     let path = str_field(record, "path");
@@ -161,7 +160,7 @@ fn file_path(args: &Value) -> String {
     }
 }
 
-fn diff_for(name: &str, args: &Value, details: Option<&Value>) -> (String, bool) {
+fn diff_for(name: &str, parsed: &Value, details: Option<&Value>) -> (String, bool) {
     let details_record = details.and_then(as_record);
     if name == "edit" || name == "edit_diff" {
         let text = details_record
@@ -172,13 +171,13 @@ fn diff_for(name: &str, args: &Value, details: Option<&Value>) -> (String, bool)
         return (text, false);
     }
     if name == "write" {
-        let parsed = parse_args(args);
-        let content = as_record(&parsed)
-            .map(|record| str_field(record, "content"))
-            .unwrap_or_default();
-        if content.is_empty() {
+        let Some(content) = as_record(parsed)
+            .and_then(|record| record.get("content"))
+            .and_then(Value::as_str)
+            .filter(|content| !content.is_empty())
+        else {
             return (String::new(), false);
-        }
+        };
         let lines: Vec<&str> = content.lines().collect();
         let shown: Vec<&str> = lines.iter().take(400).copied().collect();
         let width = shown.len().to_string().len();
@@ -990,21 +989,20 @@ fn render_tool_card(
     let theme = cx.theme().clone();
     let name = call.name.clone();
     let parsed_args = parse_args(&call.arguments);
-    let args_record = as_record(&parsed_args);
-    let file_path = file_path(&call.arguments);
-    let args_str = args_json(&call.arguments);
-    let result = call.result.clone().filter(|text| !text.is_empty());
+    let args_record = as_record(parsed_args.as_ref());
+    let file_path = file_path(parsed_args.as_ref());
+    let result = call.result.as_deref().filter(|text| !text.is_empty());
     let eff_error = call.is_error || call.status == Some(ToolStatus::Error);
     let running = call.status == Some(ToolStatus::Running);
     let pending = call.status.is_none();
     let subagent_data = if name == "subagent" {
-        Some(subagent_items(&call.arguments, call.details.as_ref()))
+        Some(subagent_items(parsed_args.as_ref(), call.details.as_ref()))
     } else {
         None
     };
     let subagent_mode = subagent_data.as_ref().map(|(mode, _)| mode.as_str());
     let title = tool_title(&name, subagent_mode);
-    let mut summary = summarize_args(&name, &call.arguments);
+    let mut summary = summarize_parsed(&name, parsed_args.as_ref());
     if name == "subagent" {
         if let Some((_, items)) = subagent_data.as_ref() {
             if let Some(first) = items.first().filter(|item| !item.task.is_empty()) {
@@ -1012,20 +1010,33 @@ fn render_tool_card(
             }
         }
     }
-    let diff = if matches!(name.as_str(), "edit" | "edit_diff" | "write") {
-        Some(diff_for(&name, &call.arguments, call.details.as_ref()))
-    } else {
-        None
+    let diff_totals = match name.as_str() {
+        "edit" | "edit_diff" => call
+            .details
+            .as_ref()
+            .and_then(|details| details.get("diff"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(diff_stats),
+        "write" => args_record
+            .and_then(|record| record.get("content"))
+            .and_then(Value::as_str)
+            .filter(|content| !content.is_empty())
+            .map(|content| (content.lines().take(400).count(), 0)),
+        _ => None,
     };
-    let diff_totals = diff
-        .as_ref()
-        .filter(|(text, _)| !text.is_empty())
-        .map(|(text, _)| diff_stats(text));
     let timer_key = call.id.clone().unwrap_or_else(|| key.to_string());
     let elapsed = chat.tool_elapsed_label(&timer_key, running, cx);
     let card_key = format!("tool:{key}");
     let expanded = chat.is_expanded(&card_key);
-    let has_io = !args_str.is_empty() || result.is_some();
+    let has_args = match &call.arguments {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => true,
+    };
+    let has_io = has_args || result.is_some();
     let expandable = has_io || !call.images.is_empty() || !summary.is_empty();
 
     let icon_color = if eff_error {
@@ -1263,7 +1274,7 @@ fn render_tool_card(
                             ),
                     );
                 }
-                if let Some(result) = result.as_deref() {
+                if let Some(result) = result {
                     if !summary.is_empty() {
                         inner = inner.child(div().w_full().h(px(1.)).bg(theme.border));
                     }
@@ -1284,7 +1295,7 @@ fn render_tool_card(
                     .unwrap_or(1);
                 let mut inner = v_flex().w_full();
                 inner = inner.child(path_row(key, &file_path, &theme, cx));
-                if let Some(result) = result.as_deref() {
+                if let Some(result) = result {
                     inner =
                         inner.child(render_read_lines(key, result, start_line, eff_error, &theme));
                 }
@@ -1304,7 +1315,7 @@ fn render_tool_card(
                         }
                     })
                     .unwrap_or_default();
-                let matches = grep_matches(result.as_deref());
+                let matches = grep_matches(result);
                 let match_count = matches.iter().filter(|item| !item.context).count();
                 let mut inner = v_flex().w_full();
                 let mut head = h_flex()
@@ -1413,7 +1424,7 @@ fn render_tool_card(
                         );
                     }
                     inner = inner.child(rows);
-                } else if let Some(result) = result.as_deref() {
+                } else if let Some(result) = result {
                     inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
                 }
                 Some(tool_surface(&theme).child(inner).into_any_element())
@@ -1433,7 +1444,7 @@ fn render_tool_card(
                 } else {
                     String::new()
                 };
-                let entries = list_entries(result.as_deref());
+                let entries = list_entries(result);
                 let mut inner = v_flex().w_full();
                 let mut head = h_flex()
                     .w_full()
@@ -1506,25 +1517,25 @@ fn render_tool_card(
                         );
                     }
                     inner = inner.child(list);
-                } else if let Some(result) = result.as_deref() {
+                } else if let Some(result) = result {
                     inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
                 }
                 Some(tool_surface(&theme).child(inner).into_any_element())
             }
             "edit" | "edit_diff" | "write" => {
                 let mut inner = v_flex().w_full();
-                if let Some((diff_text, truncated)) =
-                    diff.as_ref().filter(|(text, _)| !text.is_empty())
-                {
+                let (diff_text, truncated) =
+                    diff_for(&name, parsed_args.as_ref(), call.details.as_ref());
+                if !diff_text.is_empty() {
                     inner = inner
                         .child(path_row(key, &file_path, &theme, cx))
-                        .child(render_diff(key, diff_text, *truncated, &theme));
+                        .child(render_diff(key, &diff_text, truncated, &theme));
                     Some(tool_surface(&theme).child(inner).into_any_element())
                 } else if !file_path.is_empty() || result.is_some() {
                     if !file_path.is_empty() {
                         inner = inner.child(path_row(key, &file_path, &theme, cx));
                     }
-                    if let Some(result) = result.as_deref() {
+                    if let Some(result) = result {
                         inner = inner.child(result_output(key, result, eff_error, &theme, 260.));
                     }
                     Some(tool_surface(&theme).child(inner).into_any_element())
@@ -1643,7 +1654,7 @@ fn render_tool_card(
                         );
                     }
                     inner = inner.child(list);
-                } else if let Some(result) = result.as_deref() {
+                } else if let Some(result) = result {
                     inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
                 }
                 if query.is_empty() && !has_items && result.is_none() {
@@ -1723,7 +1734,7 @@ fn render_tool_card(
                             )),
                     );
                 }
-                if let Some(result) = result.as_deref() {
+                if let Some(result) = result {
                     if info.content.is_empty() {
                         inner = inner.child(result_output(key, result, eff_error, &theme, 220.));
                     }
@@ -1854,13 +1865,8 @@ fn render_tool_card(
             }
             _ => {
                 if has_io {
-                    Some(io_surface(
-                        key,
-                        &args_str,
-                        result.as_deref(),
-                        eff_error,
-                        &theme,
-                    ))
+                    let args_str = args_json(&call.arguments);
+                    Some(io_surface(key, &args_str, result, eff_error, &theme))
                 } else {
                     None
                 }
@@ -1959,9 +1965,8 @@ struct SubagentItem {
     usage: Option<SubagentUsage>,
 }
 
-fn subagent_items(args: &Value, details: Option<&Value>) -> (String, Vec<SubagentItem>) {
-    let parsed_args = parse_args(args);
-    let args_record = as_record(&parsed_args);
+fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<SubagentItem>) {
+    let args_record = as_record(parsed_args);
     let details_record = details.and_then(as_record);
     let mode = details_record
         .map(|record| str_field(record, "mode"))
@@ -2225,12 +2230,11 @@ pub fn resolve_image_source(
     let data = image.data.as_deref()?;
     let mime = image.mime_type.as_deref().unwrap_or("image/png");
     let format = ImageFormat::from_mime_type(mime).unwrap_or(ImageFormat::Png);
-    let key = format!(
-        "{}:{}:{:x}",
-        mime,
-        data.len(),
-        data.chars().take(64).collect::<String>().len()
-    );
+    let mut hasher = Sha256::new();
+    hasher.update(mime.as_bytes());
+    hasher.update([0]);
+    hasher.update(data.as_bytes());
+    let key = format!("{:x}", hasher.finalize());
     if let Some(cached) = cache.get(&key) {
         return Some(ImageSource::Image(cached.clone()));
     }

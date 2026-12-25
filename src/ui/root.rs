@@ -59,6 +59,7 @@ pub struct AppRoot {
     searching_content: bool,
     search_gen: u64,
     project_menu_open: bool,
+    sidebar_revision: u64,
     toasts: Vec<ToastEntry>,
     next_toast_id: u64,
     focus_handle: FocusHandle,
@@ -108,7 +109,13 @@ impl AppRoot {
                 }
             }
         }));
-        subscriptions.push(cx.observe(&chat, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&chat, |this, chat, cx| {
+            let revision = chat.read(cx).sidebar_revision();
+            if revision != this.sidebar_revision {
+                this.sidebar_revision = revision;
+                cx.notify();
+            }
+        }));
         subscriptions.push(cx.subscribe(
             &search_input,
             |this, _, event: &InputEvent, cx| {
@@ -138,6 +145,7 @@ impl AppRoot {
             searching_content: false,
             search_gen: 0,
             project_menu_open: false,
+            sidebar_revision: 0,
             toasts: vec![],
             next_toast_id: 1,
             focus_handle: focus_handle.clone(),

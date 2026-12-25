@@ -107,6 +107,7 @@ pub struct ChatStore {
     pending_flush: bool,
     switching: bool,
     transcript_gen: u64,
+    sidebar_revision: u64,
     pending_send: Option<PendingSend>,
 }
 
@@ -152,6 +153,7 @@ impl ChatStore {
             pending_flush: false,
             switching: false,
             transcript_gen: 0,
+            sidebar_revision: 1,
             pending_send: None,
         };
         store.refresh_state(cx);
@@ -173,6 +175,14 @@ impl ChatStore {
         self.active_session()
             .map(|s| s.title.clone())
             .unwrap_or_default()
+    }
+
+    pub fn sidebar_revision(&self) -> u64 {
+        self.sidebar_revision
+    }
+
+    fn touch_sidebar(&mut self) {
+        self.sidebar_revision = self.sidebar_revision.wrapping_add(1);
     }
 
     pub fn toast(
@@ -248,6 +258,7 @@ impl ChatStore {
             self.active_session_id = Some(backend_selected.clone());
             self.start_session_view(&backend_selected, cx);
         }
+        self.touch_sidebar();
         cx.notify();
     }
 
@@ -288,6 +299,7 @@ impl ChatStore {
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         let previous = self.active_session_id.clone();
         self.active_session_id = Some(session_id.clone());
+        self.touch_sidebar();
         self.switching = true;
         self.streaming = self
             .sessions
@@ -310,6 +322,7 @@ impl ChatStore {
                 }
                 Err(error) => {
                     this.active_session_id = previous;
+                    this.touch_sidebar();
                     this.switching = false;
                     this.toast(
                         ToastVariant::Error,
@@ -341,6 +354,7 @@ impl ChatStore {
                 Ok(state) => {
                     let new_id = state.selected_session_id.clone();
                     this.active_session_id = Some(new_id.clone());
+                    this.touch_sidebar();
                     this.switching = false;
                     this.streaming = false;
                     this.retrying = None;

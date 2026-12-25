@@ -513,6 +513,7 @@ impl ChatView {
             self.expanded.clear();
             self.thinking_started.clear();
             self.thinking_elapsed.clear();
+            self.image_cache.clear();
             self.tool_started.clear();
             self.tool_elapsed.clear();
             self.stick_to_bottom = true;
@@ -1598,14 +1599,17 @@ impl ChatView {
 
     fn render_timeline(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (messages, streaming, retrying) = {
-            let chat = self.chat.read(cx);
-            (chat.messages.clone(), chat.streaming, chat.retrying)
-        };
-        let total = messages.len();
         let visible_count = self.visible_count.max(PAGE_SIZE);
-        let hidden = total.saturating_sub(visible_count);
-        let visible: Vec<_> = messages[hidden..].to_vec();
+        let (hidden, visible, streaming, retrying) = {
+            let chat = self.chat.read(cx);
+            let hidden = chat.messages.len().saturating_sub(visible_count);
+            (
+                hidden,
+                chat.messages[hidden..].to_vec(),
+                chat.streaming,
+                chat.retrying,
+            )
+        };
 
         let mut scroll_area = div()
             .id("chat-timeline")
@@ -1631,7 +1635,7 @@ impl ChatView {
             .px_8()
             .py_6();
 
-        if messages.is_empty() {
+        if visible.is_empty() {
             let active_cwd = self.current_workspace_path(cx);
             let has_workspace = active_cwd.is_some();
             let workspace_name = active_cwd
@@ -1770,10 +1774,9 @@ impl ChatView {
                     ),
                 );
             }
-            let mut index = 0;
-            while index < visible.len() {
-                let message = visible[index].clone();
-                let is_last = index + 1 == visible.len();
+            let visible_len = visible.len();
+            for (index, message) in visible.into_iter().enumerate() {
+                let is_last = index + 1 == visible_len;
                 let element = render_message(self, &message, streaming, is_last, cx);
                 let container = v_flex()
                     .w_full()
@@ -1782,7 +1785,6 @@ impl ChatView {
                     .pb_5()
                     .child(element);
                 scroll_area = scroll_area.child(container);
-                index += 1;
             }
             if let Some(retry) = retrying {
                 let label = tf(

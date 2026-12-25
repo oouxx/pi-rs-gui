@@ -5,62 +5,6 @@
 use crate::state::{DesktopState, SessionRecord};
 use pi_coding_agent::core::session_manager::SessionManager;
 
-/// Extract a short preview of the LAST message from a session file by reading
-/// only the file tail (cheap — no full JSONL parse). When the tail window
-/// cannot produce one (last message longer than the window, no message line in
-/// it) the file is read whole, so the preview is never lost.
-fn last_message_preview(path: &str) -> String {
-    const TAIL_BYTES: u64 = 256 * 1024;
-
-    super::files::read_tail(std::path::Path::new(path), TAIL_BYTES)
-        .as_deref()
-        .and_then(preview_from_text)
-        .or_else(|| {
-            let whole = std::fs::read_to_string(path).ok()?;
-            preview_from_text(&whole)
-        })
-        .unwrap_or_default()
-}
-
-/// Preview of the last message line in `text`; `None` when the window does not
-/// contain a parsable one.
-fn preview_from_text(text: &str) -> Option<String> {
-    let line = text
-        .lines()
-        .rev()
-        .find(|l| l.trim_start().starts_with("{\"type\":\"message\""))?;
-    let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    let message = v.get("message");
-    let role = message
-        .and_then(|m| m.get("role"))
-        .and_then(|r| r.as_str())
-        .unwrap_or("");
-    let mut body = String::new();
-    if let Some(content) = message
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_array())
-    {
-        for block in content {
-            if block.get("type").and_then(|t| t.as_str()) == Some("text") {
-                if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
-                    body.push_str(t);
-                }
-            }
-        }
-    }
-    let body = body.trim();
-    if body.is_empty() {
-        return Some(String::new());
-    }
-    let prefix = if role == "user" { "You: " } else { "AI: " };
-    let truncated: String = body.chars().take(80).collect();
-    Some(if truncated != body {
-        format!("{prefix}{truncated}…")
-    } else {
-        format!("{prefix}{body}")
-    })
-}
-
 /// Map a pi-rs `SessionInfo` to the UI-facing record.
 ///
 /// pi-rs `list_all` scans every subdirectory of the sessions dir, including
@@ -77,18 +21,13 @@ fn record_from_info(info: pi_coding_agent::core::session_manager::SessionInfo) -
                 .to_string()
         }
     });
-    let preview = info
-        .path
-        .to_str()
-        .map(last_message_preview)
-        .unwrap_or_default();
     SessionRecord {
         id: info.id.clone(),
         title,
         updated_at: info
             .modified
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        preview,
+        preview: String::new(),
         status: "idle".to_string(),
         session_file: Some(info.path.to_string_lossy().to_string()),
         config: None,
