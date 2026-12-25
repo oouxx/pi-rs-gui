@@ -47,12 +47,12 @@ jobs:
             arch_allowed: arm64
             artifact: windows-aarch64
             kind: windows
-          - platform: macos-latest
+          - platform: macos-15-intel
             target: x86_64-apple-darwin
             arch: x64
             artifact: macos-x86_64
             kind: macos
-          - platform: macos-latest
+          - platform: macos-15
             target: aarch64-apple-darwin
             arch: aarch64
             artifact: macos-aarch64
