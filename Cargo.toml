@@ -1,6 +1,6 @@
 [package]
 name = "pi-rs-gui"
-version = "1.0.0"
+version = "1.1.0"
 description = "A GPUI desktop GUI for pi-coding-agent (Rust)"
 authors = ["you"]
 edition = "2021"
