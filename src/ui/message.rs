@@ -546,38 +546,7 @@ fn result_output(key: &str, text: &str, error: bool, theme: &Theme, max_h: f32) 
         .into_any_element()
 }
 
-fn raw_toggle(
-    key: &str,
-    show_details: bool,
-    theme: &Theme,
-    cx: &mut Context<ChatView>,
-) -> AnyElement {
-    let toggle_key = key.to_string();
-    h_flex()
-        .id(SharedString::from(format!("tool-raw-toggle-{key}")))
-        .items_center()
-        .gap_1()
-        .py_1()
-        .cursor_pointer()
-        .text_size(px(11.))
-        .text_color(theme.muted_foreground)
-        .hover(|style| style.text_color(theme.foreground))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_expanded(toggle_key.clone(), cx);
-        }))
-        .child(
-            Icon::new(if show_details {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(px(11.)),
-        )
-        .child(t("tool.details"))
-        .into_any_element()
-}
-
-fn raw_details(
+fn io_surface(
     key: &str,
     args_str: &str,
     result: Option<&str>,
@@ -589,7 +558,7 @@ fn raw_details(
         .rounded_lg()
         .border_1()
         .border_color(theme.border)
-        .bg(theme.background.opacity(0.6))
+        .bg(theme.secondary.opacity(0.5))
         .overflow_hidden();
     if !args_str.is_empty() {
         panel = panel.child(
@@ -1055,12 +1024,9 @@ fn render_tool_card(
     let timer_key = call.id.clone().unwrap_or_else(|| key.to_string());
     let elapsed = chat.tool_elapsed_label(&timer_key, running, cx);
     let card_key = format!("tool:{key}");
-    let raw_key = format!("tool-raw:{key}");
     let expanded = chat.is_expanded(&card_key);
-    let show_raw = chat.is_expanded(&raw_key);
-    let can_details = !args_str.is_empty() || result.is_some();
-    let mut allow_raw = can_details;
-    let expandable = allow_raw || !call.images.is_empty() || !summary.is_empty() || result.is_some();
+    let has_io = !args_str.is_empty() || result.is_some();
+    let expandable = has_io || !call.images.is_empty() || !summary.is_empty();
 
     let icon_color = if eff_error {
         theme.danger
@@ -1887,27 +1853,14 @@ fn render_tool_card(
                 Some(tool_surface(&theme).child(inner).into_any_element())
             }
             _ => {
-                allow_raw = !args_str.is_empty() && result.is_some();
-                if let Some(result) = result.as_deref() {
-                    Some(
-                        tool_surface(&theme)
-                            .child(result_output(key, result, eff_error, &theme, 280.))
-                            .into_any_element(),
-                    )
-                } else if !args_str.is_empty() {
-                    let inner = v_flex().w_full().px_3().py_2().child(
-                        div()
-                            .id(SharedString::from(format!("tool-args-body-{key}")))
-                            .w_full()
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.))
-                            .line_height(px(18.))
-                            .text_color(theme.muted_foreground)
-                            .child(args_str.clone()),
-                    );
-                    Some(tool_surface(&theme).child(inner).into_any_element())
+                if has_io {
+                    Some(io_surface(
+                        key,
+                        &args_str,
+                        result.as_deref(),
+                        eff_error,
+                        &theme,
+                    ))
                 } else {
                     None
                 }
@@ -1916,18 +1869,6 @@ fn render_tool_card(
 
         if let Some(surface) = surface {
             body = body.child(surface);
-        }
-        if allow_raw {
-            body = body.child(raw_toggle(&raw_key, show_raw, &theme, cx));
-            if show_raw {
-                body = body.child(raw_details(
-                    key,
-                    &args_str,
-                    result.as_deref(),
-                    eff_error,
-                    &theme,
-                ));
-            }
         }
         card = card.child(body);
     }
