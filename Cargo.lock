@@ -5977,7 +5977,7 @@ dependencies = [
 
 [[package]]
 name = "pi-rs-gui"
-version = "0.9.7"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
