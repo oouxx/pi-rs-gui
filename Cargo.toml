@@ -9,6 +9,9 @@ edition = "2021"
 name = "pi-rs-gui"
 path = "src/main.rs"
 
+[features]
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 gpui-kit = { version = "1.1.0", features = ["syntect"] }
 pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.24" }
