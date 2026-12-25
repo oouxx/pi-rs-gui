@@ -107,7 +107,35 @@ pub fn summarize_args(name: &str, args: &Value) -> String {
             }
         }
         "ls" => str_field(record, "path"),
-        _ => parsed.to_string(),
+        "web_search" => {
+            let query = str_field(record, "query");
+            if query.is_empty() {
+                str_field(record, "q")
+            } else {
+                query
+            }
+        }
+        "web_fetch" => {
+            let url = str_field(record, "url");
+            if url.is_empty() {
+                str_field(record, "uri")
+            } else {
+                url
+            }
+        }
+        _ => record
+            .iter()
+            .find_map(|(key, value)| {
+                matches!(
+                    key.as_str(),
+                    "description" | "prompt" | "query" | "url" | "path" | "name" | "title"
+                )
+                .then(|| value.as_str())
+                .flatten()
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+            })
+            .unwrap_or_else(|| parsed.to_string()),
     };
     ellipsize(&summary, 200)
 }
@@ -117,19 +145,6 @@ fn args_json(args: &Value) -> String {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
-    }
-}
-
-fn result_preview(result: Option<&str>) -> String {
-    let Some(text) = result.filter(|text| !text.is_empty()) else {
-        return String::new();
-    };
-    if text.chars().count() > 240 {
-        let mut out: String = text.chars().take(240).collect();
-        out.push('…');
-        out
-    } else {
-        text.to_string()
     }
 }
 
@@ -286,7 +301,17 @@ pub fn render_message(
                             }
                         }
                         Block::Thinking { thinking } => {
-                            Some(render_thinking(chat, &key, thinking, block_streaming, cx))
+                            if thinking.is_empty() && !block_streaming {
+                                None
+                            } else {
+                                Some(render_thinking(
+                                    chat,
+                                    &key,
+                                    thinking,
+                                    block_streaming,
+                                    cx,
+                                ))
+                            }
                         }
                         Block::ToolCall(call) => {
                             Some(render_tool_card(chat, &key, call, cx))
@@ -385,11 +410,10 @@ fn render_attachments(attachments: &[Attachment], theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-pub fn render_markdown(key: &str, text: &str, cx: &mut Context<ChatView>) -> AnyElement {
-    let theme = cx.theme().clone();
+fn markdown_view(key: &str, text: &str, color: Hsla, _cx: &mut Context<ChatView>) -> AnyElement {
     div()
         .w_full()
-        .text_color(theme.foreground)
+        .text_color(color)
         .child(
             TextView::markdown(
                 gpui::ElementId::Name(format!("md-{key}").into()),
@@ -423,129 +447,106 @@ pub fn render_markdown(key: &str, text: &str, cx: &mut Context<ChatView>) -> Any
         .into_any_element()
 }
 
-fn render_thinking(
-    chat: &mut ChatView,
-    key: &str,
-    thinking: &str,
-    streaming: bool,
-    cx: &mut Context<ChatView>,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    let expanded = chat.is_expanded(&format!("think:{key}"));
-    let elapsed = chat.thinking_elapsed(&format!("think-time:{key}"), streaming, cx);
-    let label = if streaming {
-        t("thinking.thinking")
+pub fn render_markdown(key: &str, text: &str, cx: &mut Context<ChatView>) -> AnyElement {
+    let color = cx.theme().foreground;
+    markdown_view(key, text, color, cx)
+}
+
+fn dot(theme: &Theme) -> AnyElement {
+    div()
+        .size(px(2.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(theme.muted_foreground.opacity(0.45))
+        .into_any_element()
+}
+
+fn thinking_first_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn latest_paragraph_first_line(text: &str) -> String {
+    let mut summary = String::new();
+    let mut first = String::new();
+    let mut in_paragraph = false;
+    let mut has_more = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if in_paragraph && !first.is_empty() {
+                summary = std::mem::take(&mut first);
+            }
+            in_paragraph = false;
+            has_more = false;
+            first.clear();
+            continue;
+        }
+        if in_paragraph {
+            has_more = true;
+        } else {
+            in_paragraph = true;
+            has_more = false;
+            first = trimmed.to_string();
+        }
+    }
+    if in_paragraph && has_more && !first.is_empty() {
+        summary = first;
+    }
+    summary
+}
+
+fn thinking_summary(thinking: &str, streaming: bool) -> String {
+    let raw = if streaming {
+        latest_paragraph_first_line(thinking)
     } else {
-        t("thinking.reasoning")
+        thinking_first_line(thinking)
     };
-    let key_for_click = format!("think:{key}");
-    let mut card = v_flex()
-        .my_1()
+    ellipsize(raw.replace("**", "").trim(), 160)
+}
+
+fn summary_mono(name: &str) -> bool {
+    matches!(
+        name,
+        "bash" | "read" | "edit" | "edit_diff" | "write" | "grep" | "find" | "ls" | "web_fetch"
+    )
+}
+
+fn tool_surface(theme: &Theme) -> gpui::Div {
+    v_flex()
         .w_full()
-        .rounded_xl()
+        .rounded_lg()
         .border_1()
         .border_color(theme.border)
-        .bg(theme.muted.opacity(0.4))
-        .overflow_hidden();
-    let mut header = h_flex()
-        .id(gpui::ElementId::Name(format!("thinking-toggle-{key}").into()))
+        .bg(theme.secondary.opacity(0.5))
+        .overflow_hidden()
+}
+
+fn result_output(key: &str, text: &str, error: bool, theme: &Theme, max_h: f32) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("tool-output-{key}")))
         .w_full()
+        .max_h(px(max_h))
+        .overflow_y_scroll()
         .px_3()
         .py_2()
-        .gap_1p5()
-        .items_center()
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(|style| style.text_color(theme.foreground))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.toggle_expanded(key_for_click.clone(), cx);
-        }))
-        .child(
-            Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(px(12.)),
-        )
-        .child(
-            Icon::new(IconName::Sparkles)
-                .size(px(13.))
-                .text_color(theme.primary.opacity(0.8)),
-        )
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(label));
-    if let Some(seconds) = elapsed.filter(|seconds| *seconds > 0) {
-        header = header.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .opacity(0.7)
-                .child(format!("{seconds}s")),
-        );
-    }
-    if thinking.is_empty() && streaming {
-        header = header.child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("···"),
-        );
-    }
-    card = card.child(header);
-    if expanded && !thinking.is_empty() {
-        card = card.child(
-            div()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .text_sm()
-                .line_height(px(21.))
-                .whitespace_normal()
-                .text_color(theme.muted_foreground)
-                .child(thinking.to_string()),
-        );
-    }
-    card.into_any_element()
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(11.5))
+        .line_height(px(18.))
+        .whitespace_normal()
+        .text_color(if error {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        })
+        .child(text.to_string())
+        .into_any_element()
 }
 
-fn status_meta(
-    status: Option<ToolStatus>,
-    theme: &Theme,
-) -> (IconName, String, Hsla) {
-    match status {
-        Some(ToolStatus::Running) => (IconName::LoaderCircle, t("tool.running"), theme.warning),
-        Some(ToolStatus::Success) => (IconName::CircleCheck, t("tool.done"), theme.success),
-        Some(ToolStatus::Error) => (IconName::CircleX, t("tool.failed"), theme.danger),
-        None => (
-            IconName::LoaderCircle,
-            t("tool.pending"),
-            theme.muted_foreground,
-        ),
-    }
-}
-
-fn tool_title(name: &str, subagent_mode: Option<&str>) -> String {
-    match name {
-        "web_search" => t("tool.webSearch"),
-        "web_fetch" => t("tool.webFetch"),
-        "subagent" => match subagent_mode {
-            Some("parallel") => t("tool.subagents"),
-            Some("chain") => t("tool.subagentChain"),
-            _ => t("tool.subagent"),
-        },
-        "bash" => t("tool.runCommand"),
-        "read" => t("tool.readFile"),
-        "edit" | "edit_diff" => t("tool.editFile"),
-        "write" => t("tool.writeFile"),
-        "grep" => t("tool.searchFiles"),
-        "find" => t("tool.findFiles"),
-        "ls" => t("tool.listDirectory"),
-        _ => name.to_string(),
-    }
-}
-
-fn details_toggle(
+fn raw_toggle(
     key: &str,
     show_details: bool,
     theme: &Theme,
@@ -553,14 +554,10 @@ fn details_toggle(
 ) -> AnyElement {
     let toggle_key = key.to_string();
     h_flex()
-        .id(SharedString::from(format!("tool-details-{key}")))
-        .w_full()
-        .px_3()
-        .py_1p5()
-        .gap_1()
+        .id(SharedString::from(format!("tool-raw-toggle-{key}")))
         .items_center()
-        .border_t_1()
-        .border_color(theme.border)
+        .gap_1()
+        .py_1()
         .cursor_pointer()
         .text_size(px(11.))
         .text_color(theme.muted_foreground)
@@ -587,70 +584,82 @@ fn raw_details(
     eff_error: bool,
     theme: &Theme,
 ) -> AnyElement {
-    let mut col = v_flex().w_full().border_t_1().border_color(theme.border);
+    let mut panel = v_flex()
+        .w_full()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background.opacity(0.6))
+        .overflow_hidden();
     if !args_str.is_empty() {
-        col = col.child(
-            div()
-                .id(SharedString::from(format!("tool-args-{key}")))
+        panel = panel.child(
+            v_flex()
                 .w_full()
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .px_3()
-                .py_2()
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.))
-                .line_height(px(18.))
-                .text_color(theme.muted_foreground)
-                .child(args_str.to_string()),
+                .child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .pb_1()
+                        .text_size(px(10.))
+                        .text_color(theme.muted_foreground.opacity(0.75))
+                        .child(t("tool.input")),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tool-args-{key}")))
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .pb_2()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.))
+                        .line_height(px(18.))
+                        .text_color(theme.muted_foreground)
+                        .child(args_str.to_string()),
+                ),
         );
     }
     if let Some(result) = result.filter(|text| !text.is_empty()) {
-        col = col.child(
-            div()
-                .id(SharedString::from(format!("tool-result-{key}")))
+        if !args_str.is_empty() {
+            panel = panel.child(div().w_full().h(px(1.)).bg(theme.border));
+        }
+        panel = panel.child(
+            v_flex()
                 .w_full()
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .px_3()
-                .py_2()
-                .bg(theme.background)
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.))
-                .line_height(px(18.))
-                .text_color(if eff_error {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
-                .child(result.to_string()),
+                .child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .pb_1()
+                        .text_size(px(10.))
+                        .text_color(theme.muted_foreground.opacity(0.75))
+                        .child(t("tool.output")),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tool-result-{key}")))
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .pb_2()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.))
+                        .line_height(px(18.))
+                        .text_color(if eff_error {
+                            theme.danger
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(result.to_string()),
+                ),
         );
     }
-    col.into_any_element()
+    panel.into_any_element()
 }
 
-fn preview_block(key: &str, text: &str, color: Hsla, theme: &Theme, max_h: f32) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("tool-preview-{key}")))
-        .w_full()
-        .max_h(px(max_h))
-        .overflow_y_scroll()
-        .px_3()
-        .py_2()
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(11.))
-        .line_height(px(18.))
-        .text_color(color)
-        .child(text.to_string())
-        .into_any_element()
-}
-
-fn path_row(
-    key: &str,
-    path: &str,
-    meta: Option<AnyElement>,
-    theme: &Theme,
-    cx: &mut Context<ChatView>,
-) -> AnyElement {
+fn path_row(key: &str, path: &str, theme: &Theme, cx: &mut Context<ChatView>) -> AnyElement {
     let display = if path.is_empty() {
         "—".to_string()
     } else {
@@ -675,9 +684,6 @@ fn path_row(
                 .text_color(theme.muted_foreground)
                 .child(display),
         );
-    if let Some(meta) = meta {
-        row = row.child(meta);
-    }
     if !path.is_empty() {
         row = row.child(
             Button::new(SharedString::from(format!("path-open-{key}")))
@@ -693,15 +699,104 @@ fn path_row(
     row.into_any_element()
 }
 
+fn render_read_lines(
+    key: &str,
+    text: &str,
+    start_line: usize,
+    error: bool,
+    theme: &Theme,
+) -> AnyElement {
+    let mut content = div()
+        .id(SharedString::from(format!("read-scroll-{key}")))
+        .w_full()
+        .max_h(px(280.))
+        .overflow_y_scroll()
+        .py_1()
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(11.5))
+        .line_height(px(18.));
+    let mut line_number = start_line;
+    let mut rendered = 0usize;
+    let mut truncated = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        let is_note = trimmed.starts_with('[')
+            && trimmed.ends_with(']')
+            && (trimmed.contains("Use offset=")
+                || trimmed.contains("more lines in file")
+                || trimmed.contains("exceeds"));
+        if is_note {
+            content = content.child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .pt_1()
+                    .whitespace_normal()
+                    .text_color(theme.muted_foreground.opacity(0.7))
+                    .child(raw_line.to_string()),
+            );
+            continue;
+        }
+        if rendered >= 200 {
+            truncated = true;
+            break;
+        }
+        let number = line_number;
+        line_number += 1;
+        rendered += 1;
+        content = content.child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .child(
+                    div()
+                        .w(px(40.))
+                        .flex_shrink_0()
+                        .pr_2()
+                        .text_right()
+                        .text_color(theme.muted_foreground.opacity(0.45))
+                        .child(number.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(if error {
+                            theme.danger
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(raw_line.to_string()),
+                ),
+        );
+    }
+    let mut col = v_flex().w_full().child(content);
+    if truncated {
+        col = col.child(
+            div()
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(10.))
+                .text_color(theme.muted_foreground)
+                .child(t("tool.truncated")),
+        );
+    }
+    col.into_any_element()
+}
+
 fn render_diff(key: &str, diff: &str, truncated: bool, theme: &Theme) -> AnyElement {
     let mut lines = div()
         .id(SharedString::from(format!("diff-scroll-{key}")))
         .w_full()
-        .max_h(px(320.))
+        .max_h(px(300.))
         .overflow_y_scroll()
         .py_1()
         .font_family(theme.mono_font_family.clone())
-        .text_size(px(12.));
+        .text_size(px(11.5))
+        .line_height(px(18.));
     for line in diff.lines().take(600) {
         let mut chars = line.chars();
         let marker = chars.next().unwrap_or(' ');
@@ -733,11 +828,11 @@ fn render_diff(key: &str, diff: &str, truncated: bool, theme: &Theme) -> AnyElem
                 .text_color(color)
                 .child(
                     div()
-                        .w(px(38.))
+                        .w(px(40.))
                         .flex_shrink_0()
                         .text_right()
                         .pr_2()
-                        .opacity(0.5)
+                        .opacity(0.45)
                         .child(number),
                 )
                 .child(div().w(px(14.)).flex_shrink_0().child(kind.to_string()))
@@ -758,7 +853,7 @@ fn render_diff(key: &str, diff: &str, truncated: bool, theme: &Theme) -> AnyElem
                 .py_1()
                 .border_t_1()
                 .border_color(theme.border)
-                .text_xs()
+                .text_size(px(10.))
                 .text_color(theme.muted_foreground)
                 .child(t("tool.truncated")),
         );
@@ -779,6 +874,144 @@ fn diff_stats(diff: &str) -> (usize, usize) {
     (additions, deletions)
 }
 
+fn tool_title(name: &str, subagent_mode: Option<&str>) -> String {
+    match name {
+        "web_search" => t("tool.webSearch"),
+        "web_fetch" => t("tool.webFetch"),
+        "subagent" => match subagent_mode {
+            Some("parallel") => t("tool.subagents"),
+            Some("chain") => t("tool.subagentChain"),
+            _ => t("tool.subagent"),
+        },
+        "bash" => t("tool.runCommand"),
+        "read" => t("tool.readFile"),
+        "edit" | "edit_diff" => t("tool.editFile"),
+        "write" => t("tool.writeFile"),
+        "grep" => t("tool.searchFiles"),
+        "find" => t("tool.findFiles"),
+        "ls" => t("tool.listDirectory"),
+        _ => name.to_string(),
+    }
+}
+
+fn render_thinking(
+    chat: &mut ChatView,
+    key: &str,
+    thinking: &str,
+    streaming: bool,
+    cx: &mut Context<ChatView>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let toggle_key = format!("think:{key}");
+    let expanded = chat.is_expanded(&toggle_key);
+    let elapsed = chat.thinking_elapsed(&format!("think-time:{key}"), streaming, cx);
+    let label = if streaming {
+        t("thinking.thinking")
+    } else {
+        t("thinking.reasoning")
+    };
+    let summary = thinking_summary(thinking, streaming);
+    let expandable = !thinking.is_empty();
+    let mut header = h_flex()
+        .id(SharedString::from(format!("thinking-toggle-{key}")))
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_1p5()
+        .mx(px(-8.))
+        .px_2()
+        .py_1()
+        .rounded_lg();
+    if expandable {
+        header = header
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.muted.opacity(0.5)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_expanded(toggle_key.clone(), cx);
+            }));
+    }
+    header = header
+        .child(
+            Icon::new(IconName::Sparkles)
+                .size(px(14.))
+                .text_color(if streaming {
+                    theme.primary
+                } else {
+                    theme.muted_foreground.opacity(0.9)
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground.opacity(0.85))
+                .child(label),
+        );
+    if !summary.is_empty() {
+        header = header.child(dot(&theme)).child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .child(summary),
+        );
+    } else if thinking.is_empty() && streaming {
+        header = header.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .child("···"),
+        );
+    } else {
+        header = header.child(div().flex_1());
+    }
+    if let Some(seconds) = elapsed.filter(|seconds| *seconds > 0) {
+        header = header.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground.opacity(0.8))
+                .child(format!("{seconds}s")),
+        );
+    }
+    if expandable {
+        header = header.child(
+            Icon::new(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .text_color(theme.muted_foreground.opacity(0.6)),
+        );
+    }
+    let mut card = v_flex().w_full().child(header);
+    if expanded && !thinking.is_empty() {
+        card = card.child(
+            div()
+                .w_full()
+                .pl(px(22.))
+                .pr(px(1.))
+                .pt(px(2.))
+                .pb(px(2.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .child(markdown_view(
+                    &format!("think-{key}"),
+                    thinking,
+                    theme.muted_foreground,
+                    cx,
+                )),
+        );
+    }
+    card.into_any_element()
+}
+
 fn render_tool_card(
     chat: &mut ChatView,
     key: &str,
@@ -792,9 +1025,9 @@ fn render_tool_card(
     let file_path = file_path(&call.arguments);
     let args_str = args_json(&call.arguments);
     let result = call.result.clone().filter(|text| !text.is_empty());
-    let preview = result_preview(result.as_deref());
     let eff_error = call.is_error || call.status == Some(ToolStatus::Error);
-    let summary = summarize_args(&name, &call.arguments);
+    let running = call.status == Some(ToolStatus::Running);
+    let pending = call.status.is_none();
     let subagent_data = if name == "subagent" {
         Some(subagent_items(&call.arguments, call.details.as_ref()))
     } else {
@@ -802,601 +1035,670 @@ fn render_tool_card(
     };
     let subagent_mode = subagent_data.as_ref().map(|(mode, _)| mode.as_str());
     let title = tool_title(&name, subagent_mode);
+    let mut summary = summarize_args(&name, &call.arguments);
+    if name == "subagent" {
+        if let Some((_, items)) = subagent_data.as_ref() {
+            if let Some(first) = items.first().filter(|item| !item.task.is_empty()) {
+                summary = ellipsize(&first.task, 160);
+            }
+        }
+    }
+    let diff = if matches!(name.as_str(), "edit" | "edit_diff" | "write") {
+        Some(diff_for(&name, &call.arguments, call.details.as_ref()))
+    } else {
+        None
+    };
+    let diff_totals = diff
+        .as_ref()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, _)| diff_stats(text));
     let timer_key = call.id.clone().unwrap_or_else(|| key.to_string());
-    let elapsed = chat.tool_elapsed_label(&timer_key, call.status == Some(ToolStatus::Running), cx);
-    let (status_icon, status_label, status_color) = status_meta(call.status, &theme);
-    let detail_key = format!("tool:{key}");
-    let show_details = chat.is_expanded(&detail_key);
+    let elapsed = chat.tool_elapsed_label(&timer_key, running, cx);
+    let card_key = format!("tool:{key}");
+    let raw_key = format!("tool-raw:{key}");
+    let expanded = chat.is_expanded(&card_key);
+    let show_raw = chat.is_expanded(&raw_key);
     let can_details = !args_str.is_empty() || result.is_some();
+    let mut allow_raw = can_details;
+    let expandable = allow_raw || !call.images.is_empty() || !summary.is_empty() || result.is_some();
 
-    let mut card = v_flex().my_2().w_full();
-    let running = call.status == Some(ToolStatus::Running);
-    let mut header = h_flex().w_full().items_center().gap_2();
+    let icon_color = if eff_error {
+        theme.danger
+    } else if running {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    };
+    let group = SharedString::from(format!("tool-row-{key}"));
+    let mut header = h_flex()
+        .id(SharedString::from(format!("tool-toggle-{key}")))
+        .group(group.clone())
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_1p5()
+        .mx(px(-8.))
+        .px_2()
+        .py_1()
+        .rounded_lg();
+    if expandable {
+        let toggle_key = card_key.clone();
+        header = header
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.muted.opacity(0.5)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_expanded(toggle_key.clone(), cx);
+            }));
+    }
     header = header
         .child(
             Icon::new(tool_icon(&name))
                 .size(px(14.))
-                .text_color(status_color),
+                .text_color(icon_color),
         )
         .child(
-        div()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .child(title),
-    );
-    header = header
-        .child(div().flex_1())
-        .child(
-            h_flex()
+            div()
                 .flex_shrink_0()
-                .gap_1p5()
-                .items_center()
-                .when(running, |el| {
-                    el.child(Spinner::new().xsmall().color(status_color))
-                })
-                .when(!running, |el| {
-                    el.child(
-                        Icon::new(status_icon)
-                            .size(px(12.))
-                            .text_color(status_color),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(status_color)
-                        .child(status_label),
-                )
-                .when_some(elapsed, |el, elapsed| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(elapsed),
-                    )
-                }),
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground.opacity(0.85))
+                .child(title),
         );
-    card = card.child(header);
-
-    if !call.images.is_empty() {
-        let images: Vec<AnyElement> = call
-            .images
-            .iter()
-            .enumerate()
-            .filter_map(|(index, image)| {
-                render_image(
-                    chat,
-                    image,
-                    160.,
-                    &format!("{key}-img{index}"),
-                    cx,
-                )
-            })
-            .collect();
-        if !images.is_empty() {
-            card = card.child(
-                h_flex()
-                    .mt_1p5()
-                    .w_full()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .children(images),
-            );
+    if name == "subagent" {
+        if let Some((_, items)) = subagent_data.as_ref() {
+            if items.len() > 1 {
+                header = header.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("×{}", items.len())),
+                );
+            }
         }
     }
-
-    let mut block = v_flex()
-        .mt_1()
-        .w_full()
-        .rounded_xl()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted.opacity(0.4))
-        .overflow_hidden();
-    let has_block: bool;
-
-    match name.as_str() {
-        "bash" => {
-            has_block = !summary.is_empty() || result.is_some();
-            let mut inner = v_flex().px_3().py_2().gap_1();
-            if !summary.is_empty() {
-                let group = SharedString::from(format!("cmd-{key}"));
-                inner = inner.child(
-                    h_flex()
-                        .group(group.clone())
-                        .items_start()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(13.))
-                                .line_height(px(21.))
-                                .text_color(theme.success)
-                                .child("$"),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(13.))
-                                .line_height(px(21.))
-                                .text_color(theme.foreground)
-                                .whitespace_normal()
-                                .child(summary.clone()),
-                        )
-                        .child(
-                            div()
-                                .invisible()
-                                .group_hover(group, |this| this.visible())
-                                .child(
-                                    Clipboard::new(SharedString::from(format!(
-                                        "copy-cmd-{key}"
-                                    )))
-                                    .value(summary.clone())
-                                    .tooltip(t("tool.copyCommand")),
-                                ),
-                        ),
-                );
-            }
-            if !show_details && !preview.is_empty() {
-                inner = inner.child(
+    if !summary.is_empty() {
+        let summary_color = if eff_error {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        };
+        let summary_hover = if eff_error {
+            theme.danger
+        } else {
+            theme.foreground.opacity(0.85)
+        };
+        header = header.child(dot(&theme)).child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(12.5))
+                .when(
+                    summary_mono(&name) || summary.starts_with('{'),
+                    |el| el.font_family(theme.mono_font_family.clone()),
+                )
+                .text_color(summary_color)
+                .group_hover(group.clone(), move |style| style.text_color(summary_hover))
+                .child(summary.clone()),
+        );
+    } else {
+        header = header.child(div().flex_1());
+    }
+    if let Some((additions, deletions)) = diff_totals {
+        header = header.child(
+            h_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(10.5))
+                .child(
                     div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.))
-                        .line_height(px(18.))
-                        .whitespace_normal()
-                        .text_color(if eff_error {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(format!("{}{}", if eff_error { "✗ " } else { "" }, preview)),
-                );
-            }
-            block = block.child(inner);
-        }
-        "read" => {
-            has_block = true;
-            block = block.child(path_row(key, &file_path, None, &theme, cx));
-            if !show_details && !preview.is_empty() {
-                let lines: Vec<&str> = result.as_deref().unwrap_or("").lines().collect();
-                let text = if lines.is_empty() {
-                    preview.clone()
-                } else {
-                    let mut out = lines.iter().take(8).copied().collect::<Vec<_>>().join("\n");
-                    if lines.len() > 8 {
-                        out.push_str("\n…");
-                    }
-                    out
-                };
-                if !text.is_empty() {
-                    block = block.child(preview_block(
-                        key,
-                        &text,
-                        if eff_error {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        },
-                        &theme,
-                        160.,
-                    ));
-                }
-            }
-        }
-        "grep" => {
-            has_block = true;
-            let pattern = args_record
-                .map(|record| str_field(record, "pattern"))
-                .unwrap_or_default();
-            let scope = args_record
-                .map(|record| {
-                    let path = str_field(record, "path");
-                    if path.is_empty() {
-                        str_field(record, "file_path")
-                    } else {
-                        path
-                    }
-                })
-                .unwrap_or_default();
-            let matches = grep_matches(result.as_deref());
-            let match_count = matches.iter().filter(|item| !item.context).count();
-            let mut head = h_flex()
-                .w_full()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .items_baseline()
-                .flex_wrap()
-                .border_b_1()
-                .border_color(theme.border)
-                .text_size(px(11.));
-            if !pattern.is_empty() {
-                head = head
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(t("tool.pattern")),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.foreground)
-                            .child(pattern),
-                    );
-            }
-            if !scope.is_empty() {
-                head = head.child(
+                        .text_color(theme.success.opacity(0.85))
+                        .child(format!("+{additions}")),
+                )
+                .child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(scope),
-                );
-            }
-            if match_count > 0 {
-                head = head.child(
-                    div()
-                        .ml_auto()
-                        .text_size(px(10.))
-                        .text_color(theme.muted_foreground)
-                        .child(tf(
-                            "tool.matches",
-                            &[("count", match_count.to_string())],
-                        )),
-                );
-            }
-            block = block.child(head);
-            if !show_details && !matches.is_empty() {
-                let mut rows = v_flex().w_full().py_1();
-                for (index, item) in matches.iter().take(6).enumerate() {
-                    let open_path = item.file.clone();
-                    let row = h_flex()
-                        .id(SharedString::from(format!("grep-{key}-{index}")))
-                        .w_full()
-                        .px_3()
-                        .py_0p5()
-                        .gap_2()
-                        .items_baseline()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.muted.opacity(0.5)))
-                        .when(item.context, |el| el.opacity(0.6))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_file(open_path.clone(), cx);
-                        }))
-                        .child(
-                            div()
-                                .w(px(160.))
-                                .flex_shrink_0()
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(10.))
-                                .text_color(theme.muted_foreground)
-                                .child(item.file.clone()),
-                        )
-                        .child(
-                            div()
-                                .w(px(32.))
-                                .flex_shrink_0()
-                                .text_right()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(10.))
-                                .text_color(theme.muted_foreground)
-                                .child(item.line.clone()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_size(px(11.))
-                                .text_color(theme.foreground)
-                                .child(item.text.clone()),
-                        );
-                    rows = rows.child(row);
-                }
-                if matches.len() > 6 {
-                    rows = rows.child(
-                        div()
-                            .px_3()
-                            .text_size(px(10.))
-                            .text_color(theme.muted_foreground)
-                            .child("…"),
-                    );
-                }
-                block = block.child(rows);
-            } else if !show_details && !preview.is_empty() {
-                block = block.child(preview_block(
-                    key,
-                    &preview,
-                    if eff_error {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    },
-                    &theme,
-                    160.,
-                ));
-            }
-        }
-        "find" | "ls" => {
-            has_block = true;
-            let hint = if name == "find" {
-                args_record
-                    .map(|record| {
-                        let pattern = str_field(record, "pattern");
-                        if pattern.is_empty() {
-                            str_field(record, "name")
-                        } else {
-                            pattern
-                        }
-                    })
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let entries = list_entries(result.as_deref());
-            let mut head = h_flex()
-                .w_full()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .items_center()
-                .border_b_1()
-                .border_color(theme.border);
-            head = head.child(
+                        .text_color(theme.danger.opacity(0.85))
+                        .child(format!("−{deletions}")),
+                ),
+        );
+    }
+    let mut meta = h_flex().flex_shrink_0().items_center().gap_1p5();
+    if running {
+        meta = meta.child(Spinner::new().xsmall().color(theme.primary));
+    } else if pending {
+        meta = meta
+            .child(
+                Icon::new(IconName::LoaderCircle)
+                    .size(px(12.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.))
                     .text_color(theme.muted_foreground)
-                    .child(if file_path.is_empty() {
-                        "—".to_string()
-                    } else {
-                        file_path.clone()
-                    }),
+                    .child(t("tool.pending")),
             );
-            if !hint.is_empty() {
+    } else if eff_error {
+        meta = meta
+            .child(
+                Icon::new(IconName::CircleX)
+                    .size(px(12.))
+                    .text_color(theme.danger),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.danger)
+                    .child(t("tool.failed")),
+            );
+    }
+    if let Some(elapsed) =
+        elapsed.filter(|_| running || eff_error || call.status == Some(ToolStatus::Success))
+    {
+        meta = meta.child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground.opacity(0.8))
+                .child(elapsed),
+        );
+    }
+    header = header.child(meta);
+    if expandable {
+        header = header.child(
+            Icon::new(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .text_color(theme.muted_foreground.opacity(0.6)),
+        );
+    }
+
+    let mut card = v_flex().w_full().child(header);
+
+    if expanded && expandable {
+        let mut body = v_flex()
+            .w_full()
+            .pl(px(22.))
+            .pr(px(1.))
+            .pt(px(4.))
+            .pb(px(6.))
+            .gap_2();
+
+        if !call.images.is_empty() {
+            let images: Vec<AnyElement> = call
+                .images
+                .iter()
+                .enumerate()
+                .filter_map(|(index, image)| {
+                    render_image(chat, image, 180., &format!("{key}-img{index}"), cx)
+                })
+                .collect();
+            if !images.is_empty() {
+                body = body.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_start()
+                        .children(images),
+                );
+            }
+        }
+
+        let surface: Option<AnyElement> = match name.as_str() {
+            "bash" => {
+                let mut inner = v_flex().w_full();
+                if !summary.is_empty() {
+                    let group = SharedString::from(format!("cmd-{key}"));
+                    inner = inner.child(
+                        h_flex()
+                            .group(group.clone())
+                            .w_full()
+                            .items_start()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(12.5))
+                                    .line_height(px(20.))
+                                    .text_color(theme.success)
+                                    .child("$"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(12.5))
+                                    .line_height(px(20.))
+                                    .text_color(theme.foreground)
+                                    .whitespace_normal()
+                                    .child(summary.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .invisible()
+                                    .group_hover(group, |this| this.visible())
+                                    .child(
+                                        Clipboard::new(SharedString::from(format!(
+                                            "copy-cmd-{key}"
+                                        )))
+                                        .value(summary.clone())
+                                        .tooltip(t("tool.copyCommand")),
+                                    ),
+                            ),
+                    );
+                }
+                if let Some(result) = result.as_deref() {
+                    if !summary.is_empty() {
+                        inner = inner.child(div().w_full().h(px(1.)).bg(theme.border));
+                    }
+                    inner = inner.child(result_output(key, result, eff_error, &theme, 300.));
+                }
+                if summary.is_empty() && result.is_none() {
+                    None
+                } else {
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                }
+            }
+            "read" => {
+                let start_line = args_record
+                    .and_then(|record| record.get("offset"))
+                    .and_then(Value::as_f64)
+                    .filter(|value| *value >= 1.0)
+                    .map(|value| value as usize)
+                    .unwrap_or(1);
+                let mut inner = v_flex().w_full();
+                inner = inner.child(path_row(key, &file_path, &theme, cx));
+                if let Some(result) = result.as_deref() {
+                    inner =
+                        inner.child(render_read_lines(key, result, start_line, eff_error, &theme));
+                }
+                Some(tool_surface(&theme).child(inner).into_any_element())
+            }
+            "grep" => {
+                let pattern = args_record
+                    .map(|record| str_field(record, "pattern"))
+                    .unwrap_or_default();
+                let scope = args_record
+                    .map(|record| {
+                        let path = str_field(record, "path");
+                        if path.is_empty() {
+                            str_field(record, "file_path")
+                        } else {
+                            path
+                        }
+                    })
+                    .unwrap_or_default();
+                let matches = grep_matches(result.as_deref());
+                let match_count = matches.iter().filter(|item| !item.context).count();
+                let mut inner = v_flex().w_full();
+                let mut head = h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_baseline()
+                    .flex_wrap()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.));
+                if !pattern.is_empty() {
+                    head = head
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(t("tool.pattern")),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.foreground)
+                                .child(pattern),
+                        );
+                }
+                if !scope.is_empty() {
+                    head = head.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(scope),
+                    );
+                }
+                if match_count > 0 {
+                    head = head.child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .child(tf(
+                                "tool.matches",
+                                &[("count", match_count.to_string())],
+                            )),
+                    );
+                }
+                inner = inner.child(head);
+                if !matches.is_empty() {
+                    let mut rows = v_flex().w_full().py_1();
+                    for (index, item) in matches.iter().take(12).enumerate() {
+                        let open_path = item.file.clone();
+                        let row = h_flex()
+                            .id(SharedString::from(format!("grep-{key}-{index}")))
+                            .w_full()
+                            .px_3()
+                            .py_0p5()
+                            .gap_2()
+                            .items_baseline()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.muted.opacity(0.55)))
+                            .when(item.context, |el| el.opacity(0.6))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_file(open_path.clone(), cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(160.))
+                                    .flex_shrink_0()
+                                    .truncate()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(item.file.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(32.))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(item.line.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(11.))
+                                    .text_color(theme.foreground)
+                                    .child(item.text.clone()),
+                            );
+                        rows = rows.child(row);
+                    }
+                    if matches.len() > 12 {
+                        rows = rows.child(
+                            div()
+                                .px_3()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .child("…"),
+                        );
+                    }
+                    inner = inner.child(rows);
+                } else if let Some(result) = result.as_deref() {
+                    inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
+                }
+                Some(tool_surface(&theme).child(inner).into_any_element())
+            }
+            "find" | "ls" => {
+                let hint = if name == "find" {
+                    args_record
+                        .map(|record| {
+                            let pattern = str_field(record, "pattern");
+                            if pattern.is_empty() {
+                                str_field(record, "name")
+                            } else {
+                                pattern
+                            }
+                        })
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let entries = list_entries(result.as_deref());
+                let mut inner = v_flex().w_full();
+                let mut head = h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border);
                 head = head.child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .text_color(theme.muted_foreground)
-                        .child(hint),
-                );
-            }
-            if !entries.is_empty() {
-                head = head.child(
-                    div()
-                        .ml_auto()
-                        .flex_shrink_0()
-                        .text_size(px(10.))
-                        .text_color(theme.muted_foreground)
-                        .child(tf("tool.entries", &[("count", entries.len().to_string())])),
-                );
-            }
-            block = block.child(head);
-            if !show_details && !entries.is_empty() {
-                let mut list = v_flex().w_full().py_1();
-                for entry in entries.iter().take(10) {
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .px_3()
-                            .py_0p5()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(entry.clone()),
-                    );
-                }
-                if entries.len() > 10 {
-                    list = list.child(
-                        div()
-                            .px_3()
-                            .text_size(px(10.))
-                            .text_color(theme.muted_foreground)
-                            .child("…"),
-                    );
-                }
-                block = block.child(list);
-            } else if !show_details && !preview.is_empty() {
-                block = block.child(preview_block(
-                    key,
-                    &preview,
-                    if eff_error {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    },
-                    &theme,
-                    160.,
-                ));
-            }
-        }
-        "edit" | "edit_diff" | "write" => {
-            let (diff_text, truncated) = diff_for(&name, &call.arguments, call.details.as_ref());
-            if !diff_text.is_empty() {
-                has_block = true;
-                let (additions, deletions) = diff_stats(&diff_text);
-                let meta = h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .items_center()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(10.))
-                    .child(
-                        div()
-                            .text_color(theme.success)
-                            .child(format!("+{additions}")),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme.danger)
-                            .child(format!("−{deletions}")),
-                    )
-                    .into_any_element();
-                block = block.child(path_row(key, &file_path, Some(meta), &theme, cx));
-                block = block.child(render_diff(key, &diff_text, truncated, &theme));
-            } else {
-                has_block = !summary.is_empty() || result.is_some();
-                if has_block {
-                    block = block.child(generic_tool_body(
-                        &summary,
-                        &preview,
-                        eff_error,
-                        show_details,
-                        &theme,
-                    ));
-                }
-            }
-        }
-        "web_search" => {
-            has_block = true;
-            let query = args_record
-                .map(|record| str_field(record, "query"))
-                .unwrap_or_default();
-            let items = call
-                .details
-                .as_ref()
-                .and_then(web_search_items)
-                .unwrap_or_default();
-            let mut inner = v_flex().w_full().px_3().py_2().gap_1p5();
-            if !query.is_empty() {
-                inner = inner.child(
-                    h_flex()
-                        .items_baseline()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(t("tool.query")),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(11.))
-                                .text_color(theme.foreground)
-                                .whitespace_normal()
-                                .child(query),
-                        )
-                        .when(!items.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .ml_auto()
-                                    .flex_shrink_0()
-                                    .text_size(px(10.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(tf(
-                                        "tool.results",
-                                        &[("count", items.len().to_string())],
-                                    )),
-                            )
+                        .child(if file_path.is_empty() {
+                            "—".to_string()
+                        } else {
+                            file_path.clone()
                         }),
                 );
+                if !hint.is_empty() {
+                    head = head.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    );
+                }
+                if !entries.is_empty() {
+                    head = head.child(
+                        div()
+                            .ml_auto()
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .child(tf(
+                                "tool.entries",
+                                &[("count", entries.len().to_string())],
+                            )),
+                    );
+                }
+                inner = inner.child(head);
+                if !entries.is_empty() {
+                    let mut list = v_flex().w_full().py_1();
+                    for entry in entries.iter().take(16) {
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .px_3()
+                                .py_0p5()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(entry.clone()),
+                        );
+                    }
+                    if entries.len() > 16 {
+                        list = list.child(
+                            div()
+                                .px_3()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .child("…"),
+                        );
+                    }
+                    inner = inner.child(list);
+                } else if let Some(result) = result.as_deref() {
+                    inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
+                }
+                Some(tool_surface(&theme).child(inner).into_any_element())
             }
-            if !show_details && !items.is_empty() {
-                let mut list = v_flex().w_full().gap_1();
-                for (index, (title, url, snippet)) in items.into_iter().take(3).enumerate() {
-                    let open_url = url.clone();
-                    let clickable = !url.is_empty();
-                    list = list.child(
-                        v_flex()
-                            .id(SharedString::from(format!("web-search-{key}-{index}")))
+            "edit" | "edit_diff" | "write" => {
+                let mut inner = v_flex().w_full();
+                if let Some((diff_text, truncated)) =
+                    diff.as_ref().filter(|(text, _)| !text.is_empty())
+                {
+                    inner = inner
+                        .child(path_row(key, &file_path, &theme, cx))
+                        .child(render_diff(key, diff_text, *truncated, &theme));
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                } else if !file_path.is_empty() || result.is_some() {
+                    if !file_path.is_empty() {
+                        inner = inner.child(path_row(key, &file_path, &theme, cx));
+                    }
+                    if let Some(result) = result.as_deref() {
+                        inner = inner.child(result_output(key, result, eff_error, &theme, 260.));
+                    }
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                } else {
+                    None
+                }
+            }
+            "web_search" => {
+                let query = args_record
+                    .map(|record| str_field(record, "query"))
+                    .unwrap_or_default();
+                let items = call
+                    .details
+                    .as_ref()
+                    .and_then(web_search_items)
+                    .unwrap_or_default();
+                let has_items = !items.is_empty();
+                let item_count = items.len();
+                let mut inner = v_flex().w_full();
+                if !query.is_empty() {
+                    inner = inner.child(
+                        h_flex()
                             .w_full()
-                            .gap_0p5()
-                            .px_1()
-                            .py_1()
-                            .rounded_md()
-                            .when(clickable, |el| {
-                                el.cursor_pointer()
-                                    .hover(|style| style.bg(theme.muted.opacity(0.5)))
-                                    .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
-                                        if !open_url.is_empty() {
-                                            cx.open_url(&open_url);
-                                        }
-                                    }))
+                            .px_3()
+                            .py_2()
+                            .items_baseline()
+                            .gap_2()
+                            .when(has_items, |el| {
+                                el.border_b_1().border_color(theme.border)
                             })
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(11.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(t("tool.query")),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child(title),
+                                    .whitespace_normal()
+                                    .child(query.clone()),
                             )
-                            .when(!url.is_empty(), |el| {
+                            .when(has_items, |el| {
                                 el.child(
                                     div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(theme.mono_font_family.clone())
+                                        .ml_auto()
+                                        .flex_shrink_0()
                                         .text_size(px(10.))
                                         .text_color(theme.muted_foreground)
-                                        .child(url.clone()),
-                                )
-                            })
-                            .when(!snippet.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .whitespace_normal()
-                                        .child(ellipsize(&snippet, 240)),
+                                        .child(tf(
+                                            "tool.results",
+                                            &[("count", item_count.to_string())],
+                                        )),
                                 )
                             }),
                     );
                 }
-                inner = inner.child(list);
-            } else if !show_details && !preview.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(11.))
-                        .whitespace_normal()
-                        .text_color(if eff_error {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(format!("{}{}", if eff_error { "✗ " } else { "" }, preview)),
-                );
+                if has_items {
+                    let mut list = v_flex().w_full().gap_1().px_3().py_2();
+                    for (index, (item_title, url, snippet)) in
+                        items.into_iter().take(5).enumerate()
+                    {
+                        let open_url = url.clone();
+                        let clickable = !url.is_empty();
+                        list = list.child(
+                            v_flex()
+                                .id(SharedString::from(format!("web-search-{key}-{index}")))
+                                .w_full()
+                                .gap_0p5()
+                                .px_1()
+                                .py_1()
+                                .rounded_md()
+                                .when(clickable, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|style| style.bg(theme.muted.opacity(0.55)))
+                                        .on_click(cx.listener(
+                                            move |_this, _: &ClickEvent, _, cx| {
+                                                if !open_url.is_empty() {
+                                                    cx.open_url(&open_url);
+                                                }
+                                            },
+                                        ))
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.foreground)
+                                        .child(item_title),
+                                )
+                                .when(!url.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(url.clone()),
+                                    )
+                                })
+                                .when(!snippet.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(theme.muted_foreground)
+                                            .whitespace_normal()
+                                            .child(ellipsize(&snippet, 280)),
+                                    )
+                                }),
+                        );
+                    }
+                    inner = inner.child(list);
+                } else if let Some(result) = result.as_deref() {
+                    inner = inner.child(result_output(key, result, eff_error, &theme, 240.));
+                }
+                if query.is_empty() && !has_items && result.is_none() {
+                    None
+                } else {
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                }
             }
-            block = block.child(inner);
-        }
-        "web_fetch" => {
-            has_block = true;
-            let url = args_record
-                .map(|record| str_field(record, "url"))
-                .unwrap_or_default();
-            let info = web_fetch_info(call.details.as_ref());
-            let mut inner = v_flex().w_full().px_3().py_2().gap_1();
-            let open_url = url.clone();
-            inner = inner.child(
-                h_flex()
-                    .w_full()
-                    .items_baseline()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(theme.muted_foreground)
-                            .child(t("tool.url")),
-                    )
-                    .child(
+            "web_fetch" => {
+                let url = args_record
+                    .map(|record| str_field(record, "url"))
+                    .unwrap_or_default();
+                let info = web_fetch_info(call.details.as_ref());
+                let mut inner = v_flex().w_full();
+                if !url.is_empty() {
+                    let open_url = url.clone();
+                    let mut row = h_flex().w_full().px_3().py_2().gap_2().items_center();
+                    if !info.title.is_empty() || !info.content.is_empty() {
+                        row = row.border_b_1().border_color(theme.border);
+                    }
+                    row = row.child(
                         div()
                             .id(SharedString::from(format!("web-fetch-url-{key}")))
                             .min_w_0()
@@ -1404,220 +1706,221 @@ fn render_tool_card(
                             .truncate()
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.))
-                            .text_color(if url.is_empty() {
-                                theme.foreground
-                            } else {
-                                theme.primary
-                            })
-                            .when(!url.is_empty(), |el| {
-                                el.cursor_pointer().on_click(cx.listener(
-                                    move |_this, _: &ClickEvent, _, cx| {
-                                        if !open_url.is_empty() {
-                                            cx.open_url(&open_url);
-                                        }
-                                    },
-                                ))
-                            })
-                            .child(if url.is_empty() {
-                                "—".to_string()
-                            } else {
-                                url
-                            }),
-                    ),
-            );
-            if !info.title.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .child(info.title),
-                );
-            }
-            if !show_details && !info.content.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(11.))
-                        .whitespace_normal()
-                        .text_color(theme.muted_foreground)
-                        .child(ellipsize(&info.content, 400)),
-                );
-            }
-            if !show_details && !info.links.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(theme.muted_foreground)
-                        .child(tf(
-                            "tool.linksFound",
-                            &[("count", info.links.len().to_string())],
-                        )),
-                );
-            }
-            if !show_details && info.content.is_empty() && !preview.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(11.))
-                        .whitespace_normal()
-                        .text_color(if eff_error {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(format!("{}{}", if eff_error { "✗ " } else { "" }, preview)),
-                );
-            }
-            block = block.child(inner);
-        }
-        "subagent" => {
-            has_block = true;
-            let items = subagent_data
-                .as_ref()
-                .map(|(_, items)| items)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let mut inner = v_flex().w_full().px_3().py_2().gap_1p5();
-            if items.is_empty() {
-                inner = inner.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(theme.muted_foreground)
-                        .child(t("tool.noDetails")),
-                );
-            }
-            for (index, item) in items.iter().enumerate() {
-                let failed = item.failed || (eff_error && index + 1 == items.len());
-                let mut status_el = h_flex().flex_shrink_0();
-                if running {
-                    status_el = status_el.child(Spinner::new().xsmall().color(theme.warning));
-                } else if failed {
-                    status_el = status_el.child(
-                        Icon::new(IconName::CircleX)
-                            .size(px(12.))
-                            .text_color(theme.danger),
+                            .text_color(theme.primary)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+                                cx.open_url(&open_url);
+                            }))
+                            .child(url.clone()),
                     );
-                } else {
-                    status_el = status_el.child(
-                        Icon::new(IconName::CircleCheck)
-                            .size(px(12.))
-                            .text_color(theme.success),
+                    inner = inner.child(row);
+                }
+                if !info.title.is_empty() {
+                    inner = inner.child(
+                        div()
+                            .px_3()
+                            .pt_2()
+                            .pb_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .whitespace_normal()
+                            .child(info.title.clone()),
                     );
                 }
-                let mut item_col = v_flex().min_w_0().flex_1().gap_0p5();
-                let mut tags = h_flex().gap_1p5().items_center().flex_wrap().child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_md()
-                        .bg(theme.primary.opacity(0.1))
-                        .text_color(theme.primary)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(10.))
-                        .child(if item.agent.is_empty() {
-                            t("tool.agent")
-                        } else {
-                            item.agent.clone()
-                        }),
-                );
-                if let Some(step) = item.step {
-                    tags = tags.child(
+                if !info.content.is_empty() {
+                    inner = inner.child(
                         div()
+                            .id(SharedString::from(format!("web-content-{key}")))
+                            .w_full()
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .px_3()
+                            .pb_2()
+                            .text_size(px(11.5))
+                            .line_height(px(19.))
+                            .text_color(theme.muted_foreground)
+                            .whitespace_normal()
+                            .child(ellipsize(&info.content, 1600)),
+                    );
+                }
+                if !info.links.is_empty() {
+                    inner = inner.child(
+                        div()
+                            .px_3()
+                            .pb_2()
                             .text_size(px(10.))
                             .text_color(theme.muted_foreground)
-                            .child(tf("tool.step", &[("n", step.to_string())])),
+                            .child(tf(
+                                "tool.linksFound",
+                                &[("count", info.links.len().to_string())],
+                            )),
                     );
                 }
-                item_col = item_col.child(tags);
-                if !item.task.is_empty() {
-                    item_col = item_col.child(
+                if let Some(result) = result.as_deref() {
+                    if info.content.is_empty() {
+                        inner = inner.child(result_output(key, result, eff_error, &theme, 220.));
+                    }
+                }
+                if url.is_empty()
+                    && info.title.is_empty()
+                    && info.content.is_empty()
+                    && info.links.is_empty()
+                    && result.is_none()
+                {
+                    None
+                } else {
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                }
+            }
+            "subagent" => {
+                let items = subagent_data
+                    .as_ref()
+                    .map(|(_, items)| items.as_slice())
+                    .unwrap_or(&[]);
+                let mut inner = v_flex().w_full().px_3().py_2().gap_2();
+                if items.is_empty() {
+                    inner = inner.child(
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .whitespace_normal()
-                            .child(ellipsize(&item.task, 240)),
+                            .child(t("tool.noDetails")),
                     );
                 }
-                if !item.error.is_empty() {
-                    item_col = item_col.child(
+                for (index, item) in items.iter().enumerate() {
+                    let failed = item.failed || (eff_error && index + 1 == items.len());
+                    let mut status_el = h_flex().flex_shrink_0().pt(px(2.));
+                    if running {
+                        status_el = status_el.child(Spinner::new().xsmall().color(theme.primary));
+                    } else if failed {
+                        status_el = status_el.child(
+                            Icon::new(IconName::CircleX)
+                                .size(px(12.))
+                                .text_color(theme.danger),
+                        );
+                    } else {
+                        status_el = status_el.child(
+                            Icon::new(IconName::CircleCheck)
+                                .size(px(12.))
+                                .text_color(theme.success),
+                        );
+                    }
+                    let mut item_col = v_flex().min_w_0().flex_1().gap_1();
+                    let mut tags = h_flex().gap_1p5().items_center().flex_wrap().child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(theme.danger)
-                            .whitespace_normal()
-                            .child(item.error.clone()),
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(theme.primary.opacity(0.1))
+                            .text_color(theme.primary)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(10.))
+                            .child(if item.agent.is_empty() {
+                                t("tool.agent")
+                            } else {
+                                item.agent.clone()
+                            }),
                     );
-                }
-                if !item.final_output.is_empty() {
-                    if show_details {
+                    if let Some(step) = item.step {
+                        tags = tags.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .child(tf("tool.step", &[("n", step.to_string())])),
+                        );
+                    }
+                    item_col = item_col.child(tags);
+                    if !item.task.is_empty() {
+                        item_col = item_col.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.foreground.opacity(0.85))
+                                .whitespace_normal()
+                                .child(item.task.clone()),
+                        );
+                    }
+                    if !item.error.is_empty() {
+                        item_col = item_col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.danger)
+                                .whitespace_normal()
+                                .child(item.error.clone()),
+                        );
+                    }
+                    if !item.final_output.is_empty() {
                         item_col = item_col.child(
                             div()
                                 .id(SharedString::from(format!("subagent-out-{key}-{index}")))
                                 .w_full()
-                                .max_h(px(240.))
+                                .max_h(px(220.))
                                 .overflow_y_scroll()
-                                .mt_1()
-                                .px_2()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(theme.background)
-                                .font_family(theme.mono_font_family.clone())
                                 .text_size(px(11.))
                                 .line_height(px(18.))
+                                .whitespace_normal()
                                 .text_color(theme.muted_foreground)
                                 .child(item.final_output.clone()),
                         );
-                    } else {
-                        item_col = item_col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .whitespace_normal()
-                                .child(ellipsize(&item.final_output, 300)),
-                        );
                     }
-                }
-                if show_details {
                     if let Some(usage) = item.usage.as_ref() {
                         let line = format_usage(usage);
                         if !line.is_empty() {
                             item_col = item_col.child(
                                 div()
                                     .text_size(px(10.))
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.muted_foreground.opacity(0.8))
                                     .child(line),
                             );
                         }
                     }
-                }
-                inner = inner.child(
-                    h_flex()
+                    let row = h_flex()
                         .w_full()
                         .items_start()
                         .gap_2()
+                        .when(index > 0, |el| {
+                            el.border_t_1().border_color(theme.border).pt_2()
+                        })
                         .child(status_el)
-                        .child(item_col),
-                );
+                        .child(item_col);
+                    inner = inner.child(row);
+                }
+                Some(tool_surface(&theme).child(inner).into_any_element())
             }
-            block = block.child(inner);
-        }
-        _ => {
-            has_block = !summary.is_empty() || result.is_some();
-            if has_block {
-                block = block.child(generic_tool_body(
-                    &summary,
-                    &preview,
-                    eff_error,
-                    show_details,
-                    &theme,
-                ));
+            _ => {
+                allow_raw = !args_str.is_empty() && result.is_some();
+                if let Some(result) = result.as_deref() {
+                    Some(
+                        tool_surface(&theme)
+                            .child(result_output(key, result, eff_error, &theme, 280.))
+                            .into_any_element(),
+                    )
+                } else if !args_str.is_empty() {
+                    let inner = v_flex().w_full().px_3().py_2().child(
+                        div()
+                            .id(SharedString::from(format!("tool-args-body-{key}")))
+                            .w_full()
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.))
+                            .line_height(px(18.))
+                            .text_color(theme.muted_foreground)
+                            .child(args_str.clone()),
+                    );
+                    Some(tool_surface(&theme).child(inner).into_any_element())
+                } else {
+                    None
+                }
             }
-        }
-    }
+        };
 
-    if has_block || can_details {
-        if can_details {
-            block = block.child(details_toggle(&detail_key, show_details, &theme, cx));
-            if show_details {
-                block = block.child(raw_details(
+        if let Some(surface) = surface {
+            body = body.child(surface);
+        }
+        if allow_raw {
+            body = body.child(raw_toggle(&raw_key, show_raw, &theme, cx));
+            if show_raw {
+                body = body.child(raw_details(
                     key,
                     &args_str,
                     result.as_deref(),
@@ -1626,43 +1929,9 @@ fn render_tool_card(
                 ));
             }
         }
-        card = card.child(block);
+        card = card.child(body);
     }
-
     card.into_any_element()
-}
-
-fn generic_tool_body(
-    summary: &str,
-    preview: &str,
-    eff_error: bool,
-    show_details: bool,
-    theme: &Theme,
-) -> AnyElement {
-    let mut inner = v_flex().w_full().px_3().py_2().gap_1();
-    if !summary.is_empty() {
-        inner = inner.child(
-            div()
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .whitespace_normal()
-                .child(summary.to_string()),
-        );
-    }
-    if !show_details && !preview.is_empty() {
-        inner = inner.child(
-            div()
-                .text_size(px(11.))
-                .whitespace_normal()
-                .text_color(if eff_error {
-                    theme.danger
-                } else {
-                    theme.muted_foreground
-                })
-                .child(format!("{}{}", if eff_error { "✗ " } else { "" }, preview)),
-        );
-    }
-    inner.into_any_element()
 }
 
 struct GrepMatch {
