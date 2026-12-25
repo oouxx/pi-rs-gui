@@ -499,6 +499,14 @@ fn has_real_tool_id(call: &ToolCallBlock) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.starts_with("tc-"))
 }
 
+fn tool_calls_match(before: &ToolCallBlock, after: &ToolCallBlock, same_slot: bool) -> bool {
+    if has_real_tool_id(before) && has_real_tool_id(after) {
+        before.id == after.id
+    } else {
+        same_slot && before.name == after.name
+    }
+}
+
 fn is_finished_tool(call: &ToolCallBlock) -> bool {
     matches!(call.status, Some(ToolStatus::Success) | Some(ToolStatus::Error))
 }
@@ -602,18 +610,34 @@ pub fn replace_assistant_step(
     if last.role != Role::Assistant {
         return;
     }
+    let start = offset.min(last.blocks.len());
+    let previous = &last.blocks[start..];
     let carried: Vec<Block> = blocks
         .into_iter()
         .enumerate()
         .map(|(index, block)| {
-            let (Block::ToolCall(before), Block::ToolCall(after)) =
-                (&last.blocks[offset + index], &block)
-            else {
+            let Block::ToolCall(after) = &block else {
                 return block;
             };
-            if before.id != after.id {
+            let before = previous
+                .get(index)
+                .and_then(|candidate| match candidate {
+                    Block::ToolCall(before) if tool_calls_match(before, after, true) => {
+                        Some(before)
+                    }
+                    _ => None,
+                })
+                .or_else(|| {
+                    previous.iter().find_map(|candidate| match candidate {
+                        Block::ToolCall(before) if tool_calls_match(before, after, false) => {
+                            Some(before)
+                        }
+                        _ => None,
+                    })
+                });
+            let Some(before) = before else {
                 return block;
-            }
+            };
             Block::ToolCall(ToolCallBlock {
                 status: before.status,
                 result: before.result.clone(),
@@ -625,8 +649,7 @@ pub fn replace_assistant_step(
         })
         .collect();
     let mut merged = last.blocks.clone();
-    let tail: Vec<Block> = merged.split_off(offset.min(merged.len()));
-    let _ = tail;
+    merged.truncate(start);
     merged.extend(carried);
     last.blocks = merged;
     last.content = blocks_to_text(&last.blocks);
