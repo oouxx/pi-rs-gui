@@ -93,8 +93,18 @@ dependency tag is bumped here.
 ## Quick Start
 
 ```bash
-cargo run                 # Build and launch the desktop app
-cargo build --release     # Optimized build
+make run                  # Build and launch the desktop app
+make build                # Optimized release build
+make test                 # Run tests
+make package              # Package for the current OS
+make install              # Build and install for the current OS
+```
+
+Or run Cargo directly:
+
+```bash
+cargo run
+cargo build --release --locked
 cargo test --bin pi-rs-gui
 ```
 
