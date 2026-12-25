@@ -331,7 +331,7 @@ impl AppRoot {
 
         let projects = project_catalog(&sessions);
 
-        let mut list = v_flex().w(px(264.)).h_full().flex_shrink_0()
+        let mut list = v_flex().relative().w(px(264.)).h_full().flex_shrink_0()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
@@ -357,7 +357,7 @@ impl AppRoot {
                         )
                         .child(div().text_sm().font_semibold().child("pi")),
                 )
-                .child(self.render_project_switcher(projects, current_project.clone(), cx))
+                .child(self.render_project_switcher(current_project.clone(), cx))
                 .child(
                     div()
                         .id("sidebar-new-thread")
@@ -726,12 +726,19 @@ impl AppRoot {
             ),
         );
 
+        if self.project_menu_open {
+            list = list.child(self.render_project_menu(
+                projects,
+                prefs::current_project(),
+                cx,
+            ));
+        }
+
         list.into_any_element()
     }
 
     fn render_project_switcher(
         &mut self,
-        projects: Vec<(String, String, usize)>,
         current_project: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -740,114 +747,121 @@ impl AppRoot {
             Some(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
             None => t("sidebar.allConversations"),
         };
-        let mut wrapper = v_flex().relative().child(
+        div()
+            .id("project-switcher")
+            .h_8()
+            .px_2()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .hover(|style| style.bg(theme.sidebar_accent).text_color(theme.foreground))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.project_menu_open = !this.project_menu_open;
+                cx.notify();
+            }))
+            .child(Icon::new(IconName::FolderOpen).size(px(13.)))
+            .child(div().flex_1().truncate().child(active_label))
+            .child(Icon::new(IconName::ChevronDown).size(px(11.)))
+            .into_any_element()
+    }
+
+    fn render_project_menu(
+        &mut self,
+        projects: Vec<(String, String, usize)>,
+        current_project: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut menu = v_flex()
+            .absolute()
+            .top(px(78.))
+            .left(px(8.))
+            .w(px(240.))
+            .max_h(px(320.))
+            .id("project-menu")
+            .overflow_y_scroll()
+            .p_1()
+            .gap_0p5()
+            .rounded_lg()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md();
+        let all_selected = current_project.is_none();
+        menu = menu.child(
             div()
-                .id("project-switcher")
-                .h_8()
+                .id("project-all")
                 .px_2()
+                .py_1()
                 .rounded_md()
+                .text_sm()
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .gap_2()
-                .cursor_pointer()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .hover(|style| style.bg(theme.sidebar_accent).text_color(theme.foreground))
+                .when(all_selected, |el| el.bg(theme.accent))
+                .hover(|style| style.bg(theme.muted))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.project_menu_open = !this.project_menu_open;
+                    cx.stop_propagation();
+                    prefs::set_current_project(None);
+                    this.project_menu_open = false;
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::FolderOpen).size(px(13.)))
-                .child(div().flex_1().truncate().child(active_label))
-                .child(Icon::new(IconName::ChevronDown).size(px(11.))),
+                .child(Icon::new(IconName::MessageSquare).size(px(13.)))
+                .child(t("sidebar.allConversations")),
         );
-        if self.project_menu_open {
-            let mut menu = v_flex()
-                .absolute()
-                .top(px(34.))
-                .left_0()
-                .w(px(240.))
-                .max_h(px(320.))
-                .id("project-menu")
-                .overflow_y_scroll()
-                .p_1()
-                .gap_0p5()
-                .rounded_lg()
-                .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_md();
-            let all_selected = current_project.is_none();
+        for (path, label, count) in projects {
+            let selected = current_project.as_deref() == Some(path.as_str());
+            let path_for_click = if path.is_empty() {
+                None
+            } else {
+                Some(path.clone())
+            };
+            let path_for_title = path.clone();
             menu = menu.child(
-                div()
-                    .id("project-all")
+                v_flex()
+                    .id(SharedString::from(format!("project-{path}")))
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .text_sm()
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(all_selected, |el| el.bg(theme.accent))
+                    .gap_0p5()
+                    .when(selected, |el| el.bg(theme.accent))
                     .hover(|style| style.bg(theme.muted))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        prefs::set_current_project(None);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        prefs::set_current_project(path_for_click.clone());
                         this.project_menu_open = false;
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::MessageSquare).size(px(13.)))
-                    .child(t("sidebar.allConversations")),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(IconName::Folder).size(px(12.)))
+                            .child(div().text_sm().truncate().child(label))
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(count.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(path_for_title),
+                    ),
             );
-            for (path, label, count) in projects {
-                let selected = current_project.as_deref() == Some(path.as_str());
-                let path_for_click = if path.is_empty() {
-                    None
-                } else {
-                    Some(path.clone())
-                };
-                let path_for_title = path.clone();
-                menu = menu.child(
-                    v_flex()
-                        .id(SharedString::from(format!("project-{path}")))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .gap_0p5()
-                        .when(selected, |el| el.bg(theme.accent))
-                        .hover(|style| style.bg(theme.muted))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            prefs::set_current_project(path_for_click.clone());
-                            this.project_menu_open = false;
-                            cx.notify();
-                        }))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(Icon::new(IconName::Folder).size(px(12.)))
-                                .child(div().text_sm().truncate().child(label))
-                                .child(
-                                    div()
-                                        .ml_auto()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(count.to_string()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(path_for_title),
-                        ),
-                );
-            }
-            wrapper = wrapper.child(menu);
         }
-        wrapper.into_any_element()
+        menu.into_any_element()
     }
 
     fn render_session_row(
@@ -862,8 +876,10 @@ impl AppRoot {
         let id_for_delete = session.id.clone();
         let title = session.title.clone();
         let running = session.status == "running";
+        let group = SharedString::from(format!("session-row-{}", session.id));
         h_flex()
             .id(SharedString::from(format!("session-{}", session.id)))
+            .group(group.clone())
             .h_8()
             .px_2()
             .rounded_md()
@@ -892,43 +908,53 @@ impl AppRoot {
             .child(div().min_w_0().flex_1().truncate().text_sm().child(title))
             .when(running, |el| {
                 el.child(Spinner::new().xsmall().color(theme.success))
+            })
+            .child(
+                h_flex()
+                    .invisible()
+                    .group_hover(group, |this| this.visible())
+                    .items_center()
+                    .gap_0p5()
+                    .when(running, |actions| {
+                        actions.child(
+                            div()
+                                .id(SharedString::from(format!("session-stop-{}", id_for_stop)))
+                                .size(px(22.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_color(theme.success)
+                                .hover(|style| style.bg(theme.muted).text_color(theme.danger))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.chat.update(cx, |chat, cx| {
+                                        chat.abort_session(id_for_stop.clone(), cx)
+                                    });
+                                }))
+                                .child(Icon::new(IconName::Square).size(px(10.))),
+                        )
+                    })
                     .child(
                         div()
-                            .id(SharedString::from(format!("session-stop-{}", id_for_stop)))
+                            .id(SharedString::from(format!("session-delete-{}", id_for_delete)))
                             .size(px(22.))
                             .rounded_md()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(theme.success)
+                            .text_color(theme.muted_foreground)
                             .hover(|style| style.bg(theme.muted).text_color(theme.danger))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.chat.update(cx, |chat, cx| {
-                                    chat.abort_session(id_for_stop.clone(), cx)
+                                    chat.delete_session(id_for_delete.clone(), cx)
                                 });
                             }))
-                            .child(Icon::new(IconName::Square).size(px(10.))),
-                    )
-            })
-            .child(
-                div()
-                    .id(SharedString::from(format!("session-delete-{}", id_for_delete)))
-                    .size(px(22.))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|style| style.bg(theme.muted).text_color(theme.danger))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.chat
-                            .update(cx, |chat, cx| chat.delete_session(id_for_delete.clone(), cx));
-                    }))
-                    .child(Icon::new(IconName::Trash).size(px(13.))),
+                            .child(Icon::new(IconName::Trash).size(px(13.))),
+                    ),
             )
             .into_any_element()
     }

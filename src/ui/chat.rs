@@ -1072,6 +1072,7 @@ impl ChatView {
             .collect();
 
         let mut panel = v_flex()
+            .id("chat-model-menu")
             .w(px(340.))
             .rounded_xl()
             .border_1()
@@ -1119,6 +1120,7 @@ impl ChatView {
                     .when(selected, |el| el.bg(theme.primary.opacity(0.1)))
                     .hover(|style| style.bg(theme.muted.opacity(0.7)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         this.select_model(provider.clone(), model_id.clone(), cx);
                     }))
                     .child(
@@ -1191,6 +1193,7 @@ impl ChatView {
                             .cursor_pointer()
                             .hover(|style| style.bg(theme.muted))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
                                 this.select_thinking(level_owned.clone(), cx);
                             }))
                             .child(t(&format!("thinkingLevel.{level}")))
@@ -1203,6 +1206,7 @@ impl ChatView {
         let theme = cx.theme().clone();
         let cwd = self.chat.read(cx).active_cwd();
         v_flex()
+            .id("chat-folder-menu")
             .w(px(340.))
             .rounded_xl()
             .border_1()
@@ -1251,6 +1255,7 @@ impl ChatView {
                     .icon(Icon::new(IconName::FolderOpen).size(px(13.)))
                     .label(t("chat.chooseFolder"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         this.pick_folder(cx);
                     })),
             )
@@ -1262,6 +1267,7 @@ impl ChatView {
                     .label(t("chat.revealInFinder"))
                     .disabled(cwd.is_none())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         if let Some(cwd) = this.chat.read(cx).active_cwd() {
                             cx.open_with_system(std::path::Path::new(&cwd));
                         }
@@ -1302,6 +1308,7 @@ impl ChatView {
             rows.push((t("chat.created"), created));
         }
         v_flex()
+            .id("chat-info-panel")
             .w(px(380.))
             .rounded_xl()
             .border_1()
@@ -1383,6 +1390,7 @@ impl ChatView {
             format!("{}/{}", self.find.active + 1, count)
         };
         h_flex()
+            .id("chat-find-bar")
             .absolute()
             .top(px(60.))
             .right(px(20.))
@@ -1408,6 +1416,7 @@ impl ChatView {
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowUp).size(px(12.)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         this.find_step(-1, cx);
                     })),
             )
@@ -1417,6 +1426,7 @@ impl ChatView {
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowDown).size(px(12.)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         this.find_step(1, cx);
                     })),
             )
@@ -1426,6 +1436,7 @@ impl ChatView {
                     .xsmall()
                     .icon(Icon::new(IconName::X).size(px(12.)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
                         this.find.open = false;
                         this.find.matches.clear();
                         cx.notify();
@@ -1589,8 +1600,6 @@ impl Render for ChatView {
             .track_focus(&self.focus_handle)
             .bg(theme.background)
             .child(header)
-            .child(overlays)
-            .when(self.find.open, |el| el.children(find_bar))
             .child(
                 div().flex_1().min_h_0().w_full().child(
                     v_resizable("chat-terminal")
@@ -1605,6 +1614,8 @@ impl Render for ChatView {
                         ),
                 ),
             )
+            .child(overlays)
+            .when(self.find.open, |el| el.children(find_bar))
             .child(self.composer.clone())
     }
 }

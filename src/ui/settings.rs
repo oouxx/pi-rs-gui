@@ -975,7 +975,12 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
 
-        let mut tabs = v_flex().w(px(208.)).flex_shrink_0().p_2().gap_0p5();
+        let mut tabs = v_flex()
+            .w(px(208.))
+            .h_full()
+            .flex_shrink_0()
+            .p_2()
+            .gap_0p5();
         for tab in SettingsTab::ALL {
             let active = self.active_tab == tab;
             tabs = tabs.child(
@@ -1052,10 +1057,14 @@ impl Render for SettingsView {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_start()
                     .child(tabs.border_r_1().border_color(theme.border))
                     .child(
                         div()
-                            .id("settings-content-scroll")
+                            .id(SharedString::from(format!(
+                                "settings-content-{}",
+                                self.active_tab.label_key()
+                            )))
                             .flex_1()
                             .min_w_0()
                             .h_full()

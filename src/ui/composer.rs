@@ -15,6 +15,7 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
@@ -901,7 +902,7 @@ impl Composer {
             .w_full()
             .max_h(px(280.))
             .id("composer-slash-menu")
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .rounded_xl()
             .border_1()
             .border_color(theme.border)
@@ -981,7 +982,7 @@ impl Composer {
             .w_full()
             .max_h(px(200.))
             .id("composer-mention-menu")
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .rounded_xl()
             .border_1()
             .border_color(theme.border)
@@ -1060,7 +1061,7 @@ impl Composer {
             .w_full()
             .max_h(px(200.))
             .id("composer-arg-menu")
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .rounded_xl()
             .border_1()
             .border_color(theme.border)
