@@ -16,10 +16,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::theme::Theme;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable, ResizableState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use serde_json::Value;
 
@@ -32,7 +33,7 @@ use crate::ui::composer::Composer;
 use crate::ui::message::{render_message, resolve_image_source};
 use crate::ui::root::AppRoot;
 use crate::ui::terminal::{TerminalDock, TerminalEvent};
-use crate::ui::{format_tokens, json_str, SessionInfo, SessionModelState, SessionUsage};
+use crate::ui::{format_tokens, json_str, workspace_label, SessionInfo, SessionModelState, SessionUsage};
 
 const PAGE_SIZE: usize = 50;
 
@@ -79,6 +80,41 @@ pub struct ChatView {
     terminal_open: bool,
     find: FindState,
     _subscriptions: Vec<Subscription>,
+}
+
+fn menu_action_row(
+    id: String,
+    label: String,
+    icon: IconName,
+    accent: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(SharedString::from(id))
+        .w_full()
+        .h(px(32.))
+        .px_2()
+        .rounded_md()
+        .gap_2()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .text_color(if accent {
+            theme.foreground
+        } else {
+            theme.foreground.opacity(0.85)
+        })
+        .hover(|style| style.bg(theme.muted))
+        .child(
+            Icon::new(icon)
+                .size(px(14.))
+                .text_color(if accent {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                }),
+        )
+        .child(div().min_w_0().flex_1().truncate().child(label))
 }
 
 impl ChatView {
@@ -800,9 +836,15 @@ impl ChatView {
     }
 
     fn pick_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(session_id) = self.chat.read(cx).active_session_id.clone() else {
-            return;
-        };
+        self.pick_folder_for(false, cx);
+    }
+
+    fn pick_new_thread_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_folder_for(true, cx);
+    }
+
+    fn pick_folder_for(&mut self, new_thread: bool, cx: &mut Context<Self>) {
+        let active_session_id = self.chat.read(cx).active_session_id.clone();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -813,7 +855,7 @@ impl ChatView {
         let store = backend.store().clone();
         let shell = self.shell.clone();
         self.folder_menu_open = false;
-        cx.spawn(async move |_this, cx| {
+        cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.first() {
                     let path = path.to_string_lossy().to_string();
@@ -823,29 +865,41 @@ impl ChatView {
                         .filter(|name| !name.is_empty())
                         .unwrap_or(&path)
                         .to_string();
-                    let result = backend
-                        .run(async move { service::set_session_cwd(&store, session_id, path).await })
-                        .await;
-                    match result {
-                        Ok(_) => {
-                            let _ = shell.update(cx, |root, cx| {
-                                root.toast(
-                                    ToastVariant::Success,
-                                    tf("chat.cwdChanged", &[("path", label)]),
-                                    None,
-                                    cx,
-                                );
+                    if new_thread || active_session_id.is_none() {
+                        let path_for_create = path.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            this.chat.update(cx, |chat, cx| {
+                                chat.create_session(None, Some(path_for_create), None, cx);
                             });
-                        }
-                        Err(error) => {
-                            let _ = shell.update(cx, |root, cx| {
-                                root.toast(
-                                    ToastVariant::Error,
-                                    t("chat.setCwdFailed"),
-                                    Some(error.to_string()),
-                                    cx,
-                                );
-                            });
+                            cx.notify();
+                        });
+                    } else if let Some(session_id) = active_session_id {
+                        let result = backend
+                            .run(async move {
+                                service::set_session_cwd(&store, session_id, path).await
+                            })
+                            .await;
+                        match result {
+                            Ok(_) => {
+                                let _ = shell.update(cx, |root, cx| {
+                                    root.toast(
+                                        ToastVariant::Success,
+                                        tf("chat.cwdChanged", &[("path", label)]),
+                                        None,
+                                        cx,
+                                    );
+                                });
+                            }
+                            Err(error) => {
+                                let _ = shell.update(cx, |root, cx| {
+                                    root.toast(
+                                        ToastVariant::Error,
+                                        t("chat.setCwdFailed"),
+                                        Some(error.to_string()),
+                                        cx,
+                                    );
+                                });
+                            }
                         }
                     }
                 }
@@ -857,20 +911,44 @@ impl ChatView {
 
     // ── Rendering ──
 
+    fn current_workspace_path(&self, cx: &Context<Self>) -> Option<String> {
+        Some(self.chat.read(cx).active_cwd().unwrap_or_else(|| {
+            crate::state::cwd::default_workspace_path()
+                .to_string_lossy()
+                .to_string()
+        }))
+    }
+
     fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (streaming, active_title, active_cwd) = {
+        let (streaming, active_title) = {
             let chat = self.chat.read(cx);
-            (
-                chat.streaming,
-                chat.active_title(),
-                chat.active_cwd(),
-            )
+            (chat.streaming, chat.active_title())
         };
+        let active_cwd = self.current_workspace_path(cx);
         let cwd_label = active_cwd
             .as_deref()
-            .map(|path| path.rsplit('/').next().unwrap_or(path).to_string())
+            .map(workspace_label)
             .unwrap_or_else(|| t("chat.selectCwd"));
+        let header_title = if active_title.is_empty() || active_title == "New thread" {
+            t("chat.newConversation")
+        } else {
+            active_title
+        };
+        let mut folder_button = Button::new("chat-folder")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Folder).size(px(13.)))
+            .label(cwd_label);
+        if let Some(path) = active_cwd.clone() {
+            folder_button = folder_button.tooltip(path);
+        }
+        let folder_button = folder_button.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.folder_menu_open = !this.folder_menu_open;
+            this.model_menu_open = false;
+            this.info_open = false;
+            cx.notify();
+        }));
         let model_label = if self.session_model.provider.is_empty() || self.session_model.model_id.is_empty() {
             t("chat.selectModel")
         } else {
@@ -908,30 +986,14 @@ impl ChatView {
                             .truncate()
                             .text_sm()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(if active_title.is_empty() {
-                                t("chat.newConversation")
-                            } else {
-                                active_title
-                            }),
+                            .child(header_title),
                     )
                     .when(streaming, |el| {
                         el.child(Spinner::new().xsmall().color(theme.primary))
                     }),
             )
             .child(div().w(px(1.)).h(px(16.)).bg(theme.border).mx_1())
-            .child(
-                Button::new("chat-folder")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Folder).size(px(13.)))
-                    .label(cwd_label)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.folder_menu_open = !this.folder_menu_open;
-                        this.model_menu_open = false;
-                        this.info_open = false;
-                        cx.notify();
-                    })),
-            )
+            .child(folder_button)
             .child(
                 Button::new("chat-model")
                     .ghost()
@@ -1204,76 +1266,165 @@ impl ChatView {
 
     fn render_folder_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let cwd = self.chat.read(cx).active_cwd();
-        v_flex()
+        let cwd = self.current_workspace_path(cx);
+        let has_history = {
+            let chat = self.chat.read(cx);
+            chat.streaming || !chat.messages.is_empty()
+        };
+        let workspace_name = cwd
+            .as_deref()
+            .map(workspace_label)
+            .unwrap_or_else(|| t("chat.selectCwd"));
+        let mut menu = v_flex()
             .id("chat-folder-menu")
             .w(px(340.))
             .rounded_xl()
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
-            .p_2()
-            .gap_1()
+            .p_1()
+            .gap_0p5()
             .shadow_lg()
             .child(
-                div()
-                    .px_1()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(cwd.clone().unwrap_or_else(|| t("chat.selectCwd"))),
+                h_flex()
+                    .px_2()
+                    .py_1p5()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Icon::new(if cwd.is_some() {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .size(px(15.))
+                        .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(workspace_name),
+                            )
+                            .when_some(cwd.clone(), |el, path| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_size(px(10.5))
+                                        .text_color(theme.muted_foreground)
+                                        .child(path),
+                                )
+                            }),
+                    ),
             )
-            .child(
-                div()
-                    .px_1()
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .child(t("chat.changeCwdHint")),
-            )
-            .when_some(cwd.clone(), |menu, cwd| {
-                menu.child(
-                    Clipboard::new("folder-copy")
-                        .label(t("chat.copyPath"))
-                        .value(cwd)
-                        .tooltip(t("chat.copyPath")),
+            .child(div().w_full().h(px(1.)).bg(theme.border).my_1());
+        if has_history {
+            menu = menu
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(11.))
+                        .line_height(px(17.))
+                        .whitespace_normal()
+                        .text_color(theme.muted_foreground)
+                        .child(t("chat.workspaceFixedHint")),
                 )
-            })
-            .when(cwd.is_none(), |menu| {
-                menu.child(
-                    Button::new("folder-copy")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Copy).size(px(13.)))
-                        .label(t("chat.copyPath"))
-                        .disabled(true),
-                )
-            })
-            .child(
-                Button::new("folder-pick")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::FolderOpen).size(px(13.)))
-                    .label(t("chat.chooseFolder"))
+                .child(
+                    menu_action_row(
+                        "folder-new-thread".into(),
+                        t("chat.newThreadInFolder"),
+                        IconName::FolderPlus,
+                        true,
+                        &theme,
+                    )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        this.pick_folder(cx);
+                        this.pick_new_thread_folder(cx);
                     })),
-            )
-            .child(
-                Button::new("folder-reveal")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::ExternalLink).size(px(13.)))
-                    .label(t("chat.revealInFinder"))
-                    .disabled(cwd.is_none())
+                );
+        } else {
+            menu = menu.child(
+                menu_action_row(
+                    "folder-pick".into(),
+                    t("chat.changeWorkspace"),
+                    IconName::FolderOpen,
+                    true,
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.pick_folder(cx);
+                })),
+            );
+        }
+        if let Some(path) = cwd.clone() {
+            let copy_path = path.clone();
+            let reveal_path = path.clone();
+            menu = menu
+                .child(div().w_full().h(px(1.)).bg(theme.border).my_1())
+                .child(
+                    menu_action_row(
+                        "folder-copy".into(),
+                        t("chat.copyPath"),
+                        IconName::Copy,
+                        false,
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            copy_path.clone(),
+                        ));
+                        this.folder_menu_open = false;
+                        let shell = this.shell.clone();
+                        let _ = shell.update(cx, |root, cx| {
+                            root.toast(ToastVariant::Success, t("chat.pathCopied"), None, cx);
+                        });
+                    })),
+                )
+                .child(
+                    menu_action_row(
+                        "folder-reveal".into(),
+                        t("chat.revealInFinder"),
+                        IconName::ExternalLink,
+                        false,
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.folder_menu_open = false;
+                        cx.open_with_system(std::path::Path::new(&reveal_path));
+                        cx.notify();
+                    })),
+                );
+            if !crate::state::cwd::is_default_workspace(&path) {
+                menu = menu.child(
+                    menu_action_row(
+                        "folder-trust".into(),
+                        t("chat.trustTitle"),
+                        IconName::ShieldCheck,
+                        false,
+                        &theme,
+                    )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        if let Some(cwd) = this.chat.read(cx).active_cwd() {
-                            cx.open_with_system(std::path::Path::new(&cwd));
-                        }
+                        this.folder_menu_open = false;
+                        this.open_trust_dialog(cx);
+                        cx.notify();
                     })),
-            )
-            .into_any_element()
+                );
+            }
+        }
+        menu.into_any_element()
     }
 
     fn render_info_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1481,6 +1632,12 @@ impl ChatView {
             .py_6();
 
         if messages.is_empty() {
+            let active_cwd = self.current_workspace_path(cx);
+            let has_workspace = active_cwd.is_some();
+            let workspace_name = active_cwd
+                .as_deref()
+                .map(workspace_label)
+                .unwrap_or_else(|| t("chat.selectCwd"));
             scroll_area = scroll_area.child(
                 v_flex()
                     .w_full()
@@ -1517,6 +1674,83 @@ impl ChatView {
                             .line_height(px(24.))
                             .text_color(theme.muted_foreground)
                             .child(t("chat.emptyHint")),
+                    )
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap_1()
+                            .pt_1()
+                            .child(
+                                h_flex()
+                                    .id("empty-workspace-picker")
+                                    .h(px(34.))
+                                    .px_3()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(if has_workspace {
+                                        theme.border
+                                    } else {
+                                        theme.primary.opacity(0.45)
+                                    })
+                                    .bg(theme.secondary.opacity(0.55))
+                                    .gap_2()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.secondary))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.pick_folder(cx);
+                                    }))
+                                    .child(
+                                        Icon::new(if has_workspace {
+                                            IconName::FolderOpen
+                                        } else {
+                                            IconName::Folder
+                                        })
+                                        .size(px(14.))
+                                        .text_color(if has_workspace {
+                                            theme.muted_foreground
+                                        } else {
+                                            theme.primary
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(if has_workspace {
+                                                theme.foreground
+                                            } else {
+                                                theme.primary
+                                            })
+                                            .child(workspace_name),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(px(12.))
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            )
+                            .when_some(active_cwd.clone(), |el, path| {
+                                if crate::state::cwd::is_default_workspace(&path) {
+                                    el.child(
+                                        div()
+                                            .max_w(px(480.))
+                                            .text_size(px(10.5))
+                                            .text_color(theme.muted_foreground)
+                                            .child(t("workspace.defaultHint")),
+                                    )
+                                } else {
+                                    el.child(
+                                        div()
+                                            .max_w(px(480.))
+                                            .truncate()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(px(10.5))
+                                            .text_color(theme.muted_foreground)
+                                            .child(path),
+                                    )
+                                }
+                            }),
                     ),
             );
         } else {

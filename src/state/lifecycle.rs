@@ -11,7 +11,7 @@ use pi_agent_core::types::AgentMessage;
 use serde_json::json;
 
 use super::actor::SessionCommand;
-use super::cwd::{decide_cwd_action, resolve_session_cwd, CwdAction};
+use super::cwd::{decide_cwd_action, CwdAction};
 use super::logging::write_line;
 use super::session;
 use super::transcript::build_display_transcript;
@@ -226,7 +226,10 @@ impl Store {
         title: Option<&str>,
         cwd: Option<&str>,
     ) -> Result<DesktopState, String> {
-        let cwd = resolve_session_cwd(cwd);
+        let cwd = cwd
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(super::cwd::ensure_default_workspace);
         let session_dir = Self::session_dir_for(&cwd);
         let session_manager = pi_coding_agent::core::session_manager::SessionManager::new(
             &cwd,

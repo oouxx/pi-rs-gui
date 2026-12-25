@@ -82,6 +82,7 @@ impl Store {
     /// the async runtime is available, so it constructs the mutexes directly
     /// (no `blocking_lock`, which would panic inside a runtime context).
     pub fn new_with_runtime() -> Arc<Self> {
+        super::cwd::ensure_default_workspace();
         let restored = ui::restore_state();
         let mut s = default_state();
         if !restored.selected_session_id.is_empty() {

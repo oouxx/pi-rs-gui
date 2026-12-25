@@ -745,7 +745,15 @@ impl Composer {
         let arg = parts.collect::<Vec<_>>().join(" ");
         match command {
             "/new" => {
-                let cwd = crate::prefs::current_project();
+                let cwd = crate::prefs::current_project()
+                    .or_else(|| self.chat.read(cx).active_cwd())
+                    .or_else(|| {
+                        Some(
+                            crate::state::cwd::default_workspace_path()
+                                .to_string_lossy()
+                                .to_string(),
+                        )
+                    });
                 self.chat
                     .update(cx, |chat, cx| chat.create_session(None, cwd, None, cx));
                 let shell = self.shell.clone();

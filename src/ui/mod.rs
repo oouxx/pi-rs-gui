@@ -51,13 +51,13 @@ pub fn relative_time(iso: &str) -> String {
     let now = Utc::now();
     let seconds = (now - time.with_timezone(&Utc)).num_seconds().max(0);
     if seconds < 60 {
-        "now".to_string()
+        crate::i18n::t("time.now")
     } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
+        crate::i18n::tf("time.minutes", &[("n", (seconds / 60).to_string())])
     } else if seconds < 86400 {
-        format!("{}h", seconds / 3600)
+        crate::i18n::tf("time.hours", &[("n", (seconds / 3600).to_string())])
     } else {
-        format!("{}d", seconds / 86400)
+        crate::i18n::tf("time.days", &[("n", (seconds / 86400).to_string())])
     }
 }
 
@@ -75,6 +75,18 @@ pub fn json_f64(value: &serde_json::Value, key: &str) -> f64 {
 
 pub fn json_bool(value: &serde_json::Value, key: &str) -> bool {
     value.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+pub fn workspace_label(path: &str) -> String {
+    if crate::state::cwd::is_default_workspace(path) {
+        crate::i18n::t("workspace.default")
+    } else {
+        path.rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+            .to_string()
+    }
 }
 
 // ── Parsed backend DTOs ─────────────────────────────────────

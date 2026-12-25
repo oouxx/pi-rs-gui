@@ -61,27 +61,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_session_cwd_defaults_to_current_dir() {
+    async fn test_create_session_cwd_defaults_to_default_workspace() {
         let store = Store::new();
         let mut state = store.state.lock().await;
         super::session::create_session_simple(&mut state, "New", None);
         let rec = state.sessions.last().unwrap();
-        let expected = std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned());
-        assert_eq!(rec.cwd, expected);
+        let expected = super::cwd::default_workspace_path()
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(rec.cwd, Some(expected));
     }
 
     #[test]
-    fn test_resolve_session_cwd_falls_back_to_current_dir() {
+    fn test_resolve_session_cwd_falls_back_to_default_workspace() {
         let cwd = super::cwd::resolve_session_cwd(None);
-        assert!(!cwd.is_empty());
+        assert_eq!(
+            cwd,
+            super::cwd::default_workspace_path()
+                .to_string_lossy()
+                .to_string()
+        );
     }
 
     #[test]
     fn test_resolve_session_cwd_empty_string_falls_back() {
         let cwd = super::cwd::resolve_session_cwd(Some(""));
-        assert!(!cwd.is_empty());
+        assert_eq!(
+            cwd,
+            super::cwd::default_workspace_path()
+                .to_string_lossy()
+                .to_string()
+        );
     }
 
     // ── CwdAction / decide_cwd_action ─────────────────────────

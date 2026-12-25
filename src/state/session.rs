@@ -214,7 +214,7 @@ pub fn delete_session_by_id(state: &mut DesktopState, session_id: &str) -> Resul
 
 /// Create a new session. `cwd` optionally pins the session to a project
 /// directory (Codex-style "new conversation in the current project"); when
-/// omitted it falls back to the process current directory.
+/// omitted it falls back to the default workspace.
 #[cfg(test)]
 pub fn create_session_simple(state: &mut DesktopState, title: &str, cwd: Option<&str>) {
     let id = format!("sess-{}", chrono::Utc::now().timestamp_millis());
@@ -231,14 +231,7 @@ pub fn create_session_simple(state: &mut DesktopState, title: &str, cwd: Option<
         session_file: None,
         config: None,
         thinking_level: None,
-        cwd: cwd
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned())
-            }),
+        cwd: Some(super::cwd::resolve_session_cwd(cwd)),
     });
     state.selected_session_id = id;
 }

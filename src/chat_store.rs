@@ -501,7 +501,13 @@ impl ChatStore {
                 files,
                 on_result,
             });
-            let cwd = crate::prefs::current_project();
+            let cwd = crate::prefs::current_project().or_else(|| {
+                Some(
+                    crate::state::cwd::default_workspace_path()
+                        .to_string_lossy()
+                        .to_string(),
+                )
+            });
             self.create_session(None, cwd, None, cx);
             return;
         }

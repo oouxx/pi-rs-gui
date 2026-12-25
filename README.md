@@ -31,9 +31,12 @@ A native GPUI desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) — the Ru
   **attachments** (paste, drop, native file dialog) with image normalization
   through pi-rs and files handed to the `read` tool; pasted bytes spool to
   `~/.pi-rs/agent/attachments/<session>/`
-- **Sessions** — sidebar with title, running spinner / stop, delete,
-  full-text message search, project switcher, working-directory picker with
-  copy-path / reveal in Finder; session info panel
+- **Sessions & workspaces** — default workspace under
+  `~/.pi-rs/agent/default-workspace` for temporary conversations, workspace
+  switcher with per-workspace new conversation, workspace-scoped session list,
+  relative timestamps, running spinner / stop / delete, full-text message
+  search, working-directory picker with copy-path / reveal in Finder / trust;
+  session info panel
 - **Terminal** — embedded PTY shell dock (`$SHELL` in the session cwd),
   Chrome-style tabs, ANSI/256-color/RGB rendering, scrollback, paste and
   keyboard input; resizable panel via GPUI Kit `Resizable`

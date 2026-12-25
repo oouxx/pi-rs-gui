@@ -23,8 +23,12 @@ use crate::prefs;
 use crate::service;
 use crate::theme;
 use crate::ui::chat::ChatView;
+use crate::ui::relative_time;
 use crate::ui::settings::{SettingsTab, SettingsView};
 use crate::ui::skills::SkillsView;
+use crate::ui::workspace_label;
+
+const SIDEBAR_WIDTH: f32 = 264.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppView {
@@ -183,6 +187,7 @@ impl AppRoot {
 
     pub fn set_view(&mut self, view: AppView, cx: &mut Context<Self>) {
         self.view = view;
+        self.project_menu_open = false;
         cx.notify();
     }
 
@@ -190,11 +195,21 @@ impl AppRoot {
         self.settings_tab = tab;
         self.settings_view.update(cx, |view, cx| view.set_tab(tab, cx));
         self.view = AppView::Settings;
+        self.project_menu_open = false;
         cx.notify();
     }
 
     pub fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = prefs::current_project();
+        let cwd = prefs::current_project()
+            .or_else(|| self.chat.read(cx).active_cwd())
+            .or_else(|| {
+                Some(
+                    crate::state::cwd::default_workspace_path()
+                        .to_string_lossy()
+                        .to_string(),
+                )
+            });
+        self.project_menu_open = false;
         self.chat
             .update(cx, |chat, cx| chat.create_session(None, cwd, None, cx));
         self.view = AppView::Chat;
@@ -204,6 +219,7 @@ impl AppRoot {
     }
 
     fn on_search_change(&mut self, cx: &mut Context<Self>) {
+        self.project_menu_open = false;
         let query = self.search_input.read(cx).value().to_string();
         self.search_query = query.clone();
         self.search_gen += 1;
@@ -331,7 +347,7 @@ impl AppRoot {
 
         let projects = project_catalog(&sessions);
 
-        let mut list = v_flex().relative().w(px(264.)).h_full().flex_shrink_0()
+        let mut list = v_flex().relative().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
@@ -585,6 +601,23 @@ impl AppRoot {
                         t("sidebar.noMatching")
                     }),
             );
+        } else if current_project.is_some() {
+            let mut ordered = visible.clone();
+            ordered.sort_by(|a, b| {
+                let a_run = a.status == "running";
+                let b_run = b.status == "running";
+                b_run
+                    .cmp(&a_run)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
+            for session in &ordered {
+                sessions_col = sessions_col.child(self.render_session_row(
+                    session,
+                    active_id.as_deref() == Some(session.id.as_str()),
+                    &theme,
+                    cx,
+                ));
+            }
         } else {
             let mut groups = group_sessions(&visible);
             groups.sort_by(|a, b| {
@@ -608,48 +641,90 @@ impl AppRoot {
                 let label = if group_key.is_empty() {
                     t("sidebar.noFolder")
                 } else {
-                    group_key
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&group_key)
-                        .to_string()
+                    workspace_label(&group_key)
                 };
                 let collapsed = collapsed_groups.contains(&group_key) && query.is_empty();
                 let group_key_for_click = group_key.clone();
-                sessions_col = sessions_col.child(
-                    h_flex()
-                        .id(SharedString::from(format!("group-{group_key}")))
-                        .px_1()
-                        .py_1()
-                        .gap_1()
-                        .items_center()
-                        .text_xs()
+                let group_key_for_new = group_key.clone();
+                let group_id = SharedString::from(format!("group-{group_key}"));
+                let group_count = group.len();
+                let mut header = h_flex()
+                    .id(group_id.clone())
+                    .group(group_id.clone())
+                    .h(px(28.))
+                    .px_1()
+                    .rounded_md()
+                    .gap_1()
+                    .items_center()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.sidebar_accent).text_color(theme.foreground))
+                    .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+                        let mut collapsed = prefs::collapsed_groups();
+                        if let Some(index) =
+                            collapsed.iter().position(|g| g == &group_key_for_click)
+                        {
+                            collapsed.remove(index);
+                        } else {
+                            collapsed.push(group_key_for_click.clone());
+                        }
+                        prefs::set_collapsed_groups(collapsed);
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(11.)),
+                    )
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::Folder
+                        } else {
+                            IconName::FolderOpen
+                        })
+                        .size(px(12.)),
+                    )
+                    .child(div().min_w_0().flex_1().truncate().child(label));
+                if !group_key.is_empty() {
+                    header = header.child(
+                        div()
+                            .id(SharedString::from(format!("group-new-{group_key}")))
+                            .size(px(20.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .invisible()
+                            .group_hover(group_id.clone(), |this| this.visible())
+                            .hover(|style| style.bg(theme.muted.opacity(0.7)).text_color(theme.primary))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.project_menu_open = false;
+                                this.view = AppView::Chat;
+                                let path = group_key_for_new.clone();
+                                this.chat.update(cx, |chat, cx| {
+                                    chat.create_session(None, Some(path), None, cx);
+                                });
+                                this.chat_view
+                                    .update(cx, |view, cx| view.focus_composer(window, cx));
+                                cx.notify();
+                            }))
+                            .child(Icon::new(IconName::Plus).size(px(12.))),
+                    );
+                }
+                header = header.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.))
                         .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|style| style.text_color(theme.foreground))
-                        .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
-                            let mut collapsed = prefs::collapsed_groups();
-                            if let Some(index) = collapsed.iter().position(|g| g == &group_key_for_click)
-                            {
-                                collapsed.remove(index);
-                            } else {
-                                collapsed.push(group_key_for_click.clone());
-                            }
-                            prefs::set_collapsed_groups(collapsed);
-                            cx.notify();
-                        }))
-                        .child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size(px(11.)),
-                        )
-                        .child(Icon::new(IconName::FolderOpen).size(px(11.)))
-                        .child(div().truncate().child(label))
-                        .child(div().ml_auto().child(group.len().to_string())),
+                        .child(group_count.to_string()),
                 );
+                sessions_col = sessions_col.child(header);
                 if !collapsed {
                     for session in group {
                         sessions_col = sessions_col.child(self.render_session_row(
@@ -709,7 +784,8 @@ impl AppRoot {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|style| style.bg(theme.sidebar_accent))
-                            .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.project_menu_open = false;
                                 let next = if is_dark { "light" } else { "dark" };
                                 theme::set_preference(next, cx);
                             }))
@@ -743,9 +819,10 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let active_label = match current_project.as_deref() {
-            Some(path) => path.rsplit('/').next().unwrap_or(path).to_string(),
-            None => t("sidebar.allConversations"),
+        let open = self.project_menu_open;
+        let (icon, active_label) = match current_project.as_deref() {
+            Some(path) => (IconName::FolderOpen, workspace_label(path)),
+            None => (IconName::MessageSquare, t("sidebar.allConversations")),
         };
         div()
             .id("project-switcher")
@@ -758,14 +835,24 @@ impl AppRoot {
             .cursor_pointer()
             .text_sm()
             .text_color(theme.muted_foreground)
+            .when(open, |el| {
+                el.bg(theme.sidebar_accent).text_color(theme.foreground)
+            })
             .hover(|style| style.bg(theme.sidebar_accent).text_color(theme.foreground))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.project_menu_open = !this.project_menu_open;
                 cx.notify();
             }))
-            .child(Icon::new(IconName::FolderOpen).size(px(13.)))
+            .child(Icon::new(icon).size(px(13.)))
             .child(div().flex_1().truncate().child(active_label))
-            .child(Icon::new(IconName::ChevronDown).size(px(11.)))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(11.)),
+            )
             .into_any_element()
     }
 
@@ -776,12 +863,13 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let total = self.chat.read(cx).sessions.len();
         let mut menu = v_flex()
             .absolute()
             .top(px(78.))
             .left(px(8.))
-            .w(px(240.))
-            .max_h(px(320.))
+            .w(px(SIDEBAR_WIDTH - 16.))
+            .max_h(px(360.))
             .id("project-menu")
             .overflow_y_scroll()
             .p_1()
@@ -793,17 +881,20 @@ impl AppRoot {
             .shadow_md();
         let all_selected = current_project.is_none();
         menu = menu.child(
-            div()
+            h_flex()
                 .id("project-all")
+                .h(px(32.))
                 .px_2()
-                .py_1()
                 .rounded_md()
+                .gap_2()
+                .items_center()
                 .text_sm()
                 .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(all_selected, |el| el.bg(theme.accent))
+                .when(all_selected, |el| {
+                    el.bg(theme.accent)
+                        .text_color(theme.accent_foreground)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                })
                 .hover(|style| style.bg(theme.muted))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -811,17 +902,29 @@ impl AppRoot {
                     this.project_menu_open = false;
                     cx.notify();
                 }))
-                .child(Icon::new(IconName::MessageSquare).size(px(13.)))
-                .child(t("sidebar.allConversations")),
+                .child(
+                    Icon::new(IconName::MessageSquare)
+                        .size(px(14.))
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(t("sidebar.allConversations")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .text_color(theme.muted_foreground)
+                        .child(total.to_string()),
+                ),
         );
         for (path, label, count) in projects {
             let selected = current_project.as_deref() == Some(path.as_str());
-            let path_for_click = if path.is_empty() {
-                None
-            } else {
-                Some(path.clone())
-            };
-            let path_for_title = path.clone();
+            let path_for_click = path.clone();
             menu = menu.child(
                 v_flex()
                     .id(SharedString::from(format!("project-{path}")))
@@ -830,35 +933,95 @@ impl AppRoot {
                     .rounded_md()
                     .cursor_pointer()
                     .gap_0p5()
-                    .when(selected, |el| el.bg(theme.accent))
+                    .when(selected, |el| {
+                        el.bg(theme.accent)
+                            .text_color(theme.accent_foreground)
+                    })
                     .hover(|style| style.bg(theme.muted))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        prefs::set_current_project(path_for_click.clone());
+                        let target_session = this
+                            .chat
+                            .read(cx)
+                            .sessions
+                            .iter()
+                            .filter(|session| {
+                                session.cwd.as_deref() == Some(path_for_click.as_str())
+                            })
+                            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                            .map(|session| session.id.clone());
+                        let active_in_workspace = this
+                            .chat
+                            .read(cx)
+                            .active_cwd()
+                            .as_deref()
+                            == Some(path_for_click.as_str());
+                        prefs::set_current_project(Some(path_for_click.clone()));
                         this.project_menu_open = false;
+                        this.view = AppView::Chat;
+                        if let Some(session_id) = target_session {
+                            if this.chat.read(cx).active_session_id.as_deref()
+                                != Some(session_id.as_str())
+                            {
+                                this.chat.update(cx, |chat, cx| {
+                                    chat.select_session(session_id, cx)
+                                });
+                            }
+                        } else if !active_in_workspace {
+                            let path = path_for_click.clone();
+                            this.chat.update(cx, |chat, cx| {
+                                chat.create_session(None, Some(path), None, cx)
+                            });
+                            this.chat_view
+                                .update(cx, |view, cx| view.focus_composer(window, cx));
+                        }
                         cx.notify();
                     }))
                     .child(
                         h_flex()
+                            .h(px(24.))
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(IconName::Folder).size(px(12.)))
-                            .child(div().text_sm().truncate().child(label))
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .size(px(13.))
+                                    .text_color(theme.muted_foreground),
+                            )
                             .child(
                                 div()
-                                    .ml_auto()
-                                    .text_xs()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .when(selected, |el| {
+                                        el.font_weight(gpui::FontWeight::MEDIUM)
+                                    })
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
                                     .text_color(theme.muted_foreground)
                                     .child(count.to_string()),
                             ),
                     )
-                    .child(
+                    .child(if crate::state::cwd::is_default_workspace(&path) {
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .pl(px(21.))
                             .truncate()
-                            .child(path_for_title),
-                    ),
+                            .text_size(px(10.5))
+                            .text_color(theme.muted_foreground)
+                            .child(t("workspace.defaultHint"))
+                    } else {
+                        div()
+                            .pl(px(21.))
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .child(path.clone())
+                    }),
             );
         }
         menu.into_any_element()
@@ -874,9 +1037,15 @@ impl AppRoot {
         let id = session.id.clone();
         let id_for_stop = session.id.clone();
         let id_for_delete = session.id.clone();
-        let title = session.title.clone();
+        let title = if session.title == "New thread" {
+            t("chat.newConversation")
+        } else {
+            session.title.clone()
+        };
         let running = session.status == "running";
+        let time_label = relative_time(&session.updated_at);
         let group = SharedString::from(format!("session-row-{}", session.id));
+        let meta_visible = running || !time_label.is_empty();
         h_flex()
             .id(SharedString::from(format!("session-{}", session.id)))
             .group(group.clone())
@@ -890,70 +1059,131 @@ impl AppRoot {
                 el.bg(theme.sidebar_accent)
                     .text_color(theme.sidebar_accent_foreground)
             })
-            .hover(|style| style.bg(theme.sidebar_accent))
+            .hover(|style| style.bg(theme.sidebar_accent.opacity(0.6)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.project_menu_open = false;
                 this.view = AppView::Chat;
-                prefs::set_current_project(
-                    this.chat
-                        .read(cx)
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == id)
-                        .and_then(|s| s.cwd.clone()),
-                );
                 this.chat
                     .update(cx, |chat, cx| chat.select_session(id.clone(), cx));
                 cx.notify();
             }))
-            .child(div().min_w_0().flex_1().truncate().text_sm().child(title))
-            .when(running, |el| {
-                el.child(Spinner::new().xsmall().color(theme.success))
-            })
             .child(
-                h_flex()
-                    .invisible()
-                    .group_hover(group, |this| this.visible())
+                div()
+                    .w(px(18.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
                     .items_center()
-                    .gap_0p5()
-                    .when(running, |actions| {
-                        actions.child(
+                    .justify_center()
+                    .when(active, |el| {
+                        el.child(
                             div()
-                                .id(SharedString::from(format!("session-stop-{}", id_for_stop)))
-                                .size(px(22.))
-                                .rounded_md()
-                                .flex()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_sm()
+                    .when(active, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(48.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .when(meta_visible, |el| {
+                        el.child(
+                            h_flex()
+                                .absolute()
+                                .right(px(0.))
+                                .top(px(0.))
+                                .bottom(px(0.))
                                 .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_color(theme.success)
-                                .hover(|style| style.bg(theme.muted).text_color(theme.danger))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.chat.update(cx, |chat, cx| {
-                                        chat.abort_session(id_for_stop.clone(), cx)
-                                    });
-                                }))
-                                .child(Icon::new(IconName::Square).size(px(10.))),
+                                .justify_end()
+                                .gap_1()
+                                .group_hover(group.clone(), |this| this.invisible())
+                                .when(running, |el| {
+                                    el.child(Spinner::new().xsmall().color(theme.primary))
+                                })
+                                .when(!running && !time_label.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(theme.muted_foreground)
+                                            .child(time_label.clone()),
+                                    )
+                                }),
                         )
                     })
                     .child(
-                        div()
-                            .id(SharedString::from(format!("session-delete-{}", id_for_delete)))
-                            .size(px(22.))
-                            .rounded_md()
-                            .flex()
+                        h_flex()
+                            .absolute()
+                            .right(px(0.))
+                            .top(px(0.))
+                            .bottom(px(0.))
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .hover(|style| style.bg(theme.muted).text_color(theme.danger))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.chat.update(cx, |chat, cx| {
-                                    chat.delete_session(id_for_delete.clone(), cx)
-                                });
-                            }))
-                            .child(Icon::new(IconName::Trash).size(px(13.))),
+                            .justify_end()
+                            .gap_0p5()
+                            .invisible()
+                            .group_hover(group, |this| this.visible())
+                            .when(running, |actions| {
+                                actions.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "session-stop-{}",
+                                            id_for_stop
+                                        )))
+                                        .size(px(22.))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_color(theme.success)
+                                        .hover(|style| {
+                                            style.bg(theme.muted).text_color(theme.danger)
+                                        })
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.project_menu_open = false;
+                                            this.chat.update(cx, |chat, cx| {
+                                                chat.abort_session(id_for_stop.clone(), cx)
+                                            });
+                                        }))
+                                        .child(Icon::new(IconName::Square).size(px(10.))),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "session-delete-{}",
+                                        id_for_delete
+                                    )))
+                                    .size(px(22.))
+                                    .rounded_md()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(theme.muted_foreground)
+                                    .hover(|style| style.bg(theme.muted).text_color(theme.danger))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.project_menu_open = false;
+                                        this.chat.update(cx, |chat, cx| {
+                                            chat.delete_session(id_for_delete.clone(), cx)
+                                        });
+                                    }))
+                                    .child(Icon::new(IconName::Trash).size(px(13.))),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1027,6 +1257,20 @@ impl Render for AppRoot {
             AppView::Skills => self.skills_view.clone().into_any_element(),
             AppView::Settings => self.settings_view.clone().into_any_element(),
         };
+        let project_catcher = (self.project_menu_open && !self.sidebar_collapsed).then(|| {
+            div()
+                .id("project-menu-catcher")
+                .absolute()
+                .top(px(0.))
+                .left(px(SIDEBAR_WIDTH))
+                .right(px(0.))
+                .bottom(px(0.))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.project_menu_open = false;
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
         v_flex()
             .size_full()
             .relative()
@@ -1043,24 +1287,31 @@ impl Render for AppRoot {
                     .children(sidebar)
                     .child(div().flex_1().min_w_0().h_full().child(content)),
             )
+            .when_some(project_catcher, |el, catcher| el.child(catcher))
             .child(self.render_toasts(cx))
     }
 }
 
 fn project_catalog(sessions: &[SessionItem]) -> Vec<(String, String, usize)> {
+    let default_path = crate::state::cwd::default_workspace_path()
+        .to_string_lossy()
+        .to_string();
     let mut map: Vec<(String, String, usize)> = vec![];
     for session in sessions {
-        let key = session.cwd.clone().unwrap_or_default();
-        let label = if key.is_empty() {
-            t("sidebar.noFolder")
-        } else {
-            key.rsplit('/').next().unwrap_or(&key).to_string()
+        let Some(key) = session.cwd.clone().filter(|cwd| !cwd.is_empty()) else {
+            continue;
         };
         if let Some(entry) = map.iter_mut().find(|(path, _, _)| path == &key) {
             entry.2 += 1;
         } else {
-            map.push((key, label, 1));
+            map.push((key.clone(), workspace_label(&key), 1));
         }
+    }
+    if let Some(position) = map.iter().position(|(path, _, _)| path == &default_path) {
+        let entry = map.remove(position);
+        map.insert(0, entry);
+    } else {
+        map.insert(0, (default_path, t("workspace.default"), 0));
     }
     map
 }
