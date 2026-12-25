@@ -5,14 +5,13 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use flate2::read::GzDecoder;
-use minisign_verify::{PublicKey, Signature};
+use sha2::{Digest as _, Sha256};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::UnboundedSender;
 
 const UPDATE_ENDPOINT: &str =
     "https://github.com/oouxx/pi-rs-gui/releases/latest/download/latest.json";
-const PUBLIC_KEY: &str = "RWT7kYAhC10UB7iCDkjLOkIcFMYRDG+w/SnJZi5eOuFBIWkNEi6d2FaM";
 
 #[derive(Clone, Debug, Deserialize)]
 struct UpdateManifest {
@@ -26,7 +25,8 @@ struct UpdateManifest {
 
 #[derive(Clone, Debug, Deserialize)]
 struct ManifestPlatform {
-    signature: String,
+    #[serde(default)]
+    sha256: String,
     url: String,
 }
 
@@ -36,7 +36,7 @@ pub struct UpdateInfo {
     pub date: String,
     pub notes: String,
     pub url: String,
-    pub signature: String,
+    pub sha256: String,
 }
 
 pub enum UpdateEvent {
@@ -142,15 +142,16 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     if !entry.url.starts_with("https://") {
         return Err("update artifact URL must use HTTPS".to_string());
     }
-    if entry.signature.trim().is_empty() {
-        return Err("update artifact has no signature".to_string());
+    let checksum = entry.sha256.trim().to_ascii_lowercase();
+    if checksum.len() != 64 || !checksum.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("update artifact has no valid SHA-256 checksum".to_string());
     }
     Ok(Some(UpdateInfo {
         version: manifest.version,
         date: manifest.pub_date,
         notes: manifest.notes,
         url: entry.url.clone(),
-        signature: entry.signature.clone(),
+        sha256: checksum,
     }))
 }
 
@@ -169,9 +170,8 @@ pub async fn download_and_install(
     let result = async {
         download_artifact(&info, &archive, &events).await?;
         let verify_path = archive.clone();
-        let signature = info.signature.clone();
-        let version = info.version.clone();
-        tokio::task::spawn_blocking(move || verify_signature(&verify_path, &signature, &version))
+        let checksum = info.sha256.clone();
+        tokio::task::spawn_blocking(move || verify_checksum(&verify_path, &checksum))
             .await
             .map_err(|error| format!("verification task failed: {error}"))??;
         let install_path = archive.clone();
@@ -266,37 +266,10 @@ async fn download_artifact(
     Ok(())
 }
 
-fn decode_signature_text(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with("untrusted comment:") {
-        return Ok(format!("{trimmed}\n"));
-    }
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(trimmed)
-        .map_err(|error| format!("invalid update signature encoding: {error}"))?;
-    String::from_utf8(decoded).map_err(|error| format!("invalid update signature text: {error}"))
-}
-
-fn verify_signature(path: &Path, raw_signature: &str, version: &str) -> Result<(), String> {
-    let signature_text = decode_signature_text(raw_signature)?;
-    let public_key = PublicKey::from_base64(PUBLIC_KEY)
-        .map_err(|error| format!("invalid updater public key: {error}"))?;
-    let signature = Signature::decode(&signature_text)
-        .map_err(|error| format!("invalid update signature: {error}"))?;
-    let trusted = signature.trusted_comment();
-    if let Some((_, rest)) = trusted.split_once("version:") {
-        let embedded = rest.split_whitespace().next().unwrap_or("");
-        if !embedded.is_empty() && embedded != version {
-            return Err(format!(
-                "update signature is for version {embedded}, expected {version}"
-            ));
-        }
-    }
-    let mut verifier = public_key
-        .verify_stream(&signature)
-        .map_err(|error| format!("unsupported update signature: {error}"))?;
+fn verify_checksum(path: &Path, expected: &str) -> Result<(), String> {
     let mut file =
         std::fs::File::open(path).map_err(|error| format!("could not read update file: {error}"))?;
+    let mut hasher = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
         let read = file
@@ -305,11 +278,15 @@ fn verify_signature(path: &Path, raw_signature: &str, version: &str) -> Result<(
         if read == 0 {
             break;
         }
-        verifier.update(&buffer[..read]);
+        hasher.update(&buffer[..read]);
     }
-    verifier
-        .finalize()
-        .map_err(|error| format!("update signature verification failed: {error}"))
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        return Err(format!(
+            "update checksum mismatch: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(())
 }
 
 fn extract_tar_gz(archive_path: &Path, dest: &Path) -> Result<(), String> {

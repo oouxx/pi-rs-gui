@@ -128,10 +128,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.100.1
-
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -146,14 +142,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build update signer
-        run: cargo build --release --locked --manifest-path tools/updater-sign/Cargo.toml --target-dir target/updater-sign
-
-      - name: Sign artifacts and generate latest.json
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          SIGNER: target/updater-sign/release/updater-sign
+      - name: Generate latest.json and checksums
         run: python3 packaging/generate_latest.py
 
       - name: Create GitHub Release

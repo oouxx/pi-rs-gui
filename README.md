@@ -57,11 +57,11 @@ A native GPUI desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) — the Ru
 - **Global shortcuts** — Cmd/Ctrl+N new thread, Cmd/Ctrl+K focus composer,
   Cmd/Ctrl+P cycle scoped models, Cmd/Ctrl+, settings, Cmd/Ctrl+F find in
   chat, Cmd/Ctrl+J toggle terminal
-- **Auto-update** — Settings → About checks the signed release manifest,
-  verifies Minisign signatures before installing, shows download progress and
-  restarts into the new version (macOS app bundle, Linux portable archive,
-  Windows installer). The `.github/workflows/build.yml` pipeline builds,
-  packages, signs and publishes all platform artifacts plus `latest.json`
+- **Auto-update** — Settings → About checks the release manifest, verifies
+  SHA-256 checksums before installing, shows download progress and restarts
+  into the new version (macOS app bundle, Linux portable archive, Windows
+  installer). The `.github/workflows/build.yml` pipeline builds, packages and
+  publishes all platform artifacts plus `latest.json`
 
 ## Architecture
 
@@ -113,16 +113,14 @@ The app reads standard pi-rs configuration files and environment variables:
 1. Bump `version` in `Cargo.toml` and commit.
 2. Tag `v<version>` (must match `Cargo.toml`) and push the tag.
 3. `.github/workflows/build.yml` builds x86_64/aarch64 binaries for Linux
-   and Windows plus Apple Silicon macOS, packages platform artifacts, signs every artifact with
-   the Minisign key from the `TAURI_SIGNING_PRIVATE_KEY` and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets, and publishes
-   `latest.json` plus `SHA256SUMS` to the GitHub Release.
-4. Settings → About checks `latest.json`, verifies the artifact signature
-   before installing, and relaunches:
-   - macOS: replaces the whole `.app` bundle from the signed archive.
-   - Linux: replaces the portable executable from the signed archive
+   and Windows plus Apple Silicon macOS, packages platform artifacts, and
+   publishes `latest.json` plus `SHA256SUMS` to the GitHub Release.
+4. Settings → About checks `latest.json`, verifies the artifact SHA-256
+   checksum before installing, and relaunches:
+   - macOS: replaces the whole `.app` bundle from the archive.
+   - Linux: replaces the portable executable from the archive
      (AppImage and read-only system package installs report an error).
-   - Windows: runs the signed Inno Setup installer silently and relaunches.
+   - Windows: runs the Inno Setup installer silently and relaunches.
 
 ## Notes
 

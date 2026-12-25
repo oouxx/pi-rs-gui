@@ -31,6 +31,5 @@ cat > "${BUNDLE}/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "${BUNDLE}/Contents/Info.plist"
-codesign --force --deep --sign - "${BUNDLE}"
 tar -czf "dist/${APP_NAME}_${VERSION}_${ARCH}.app.tar.gz" -C dist "${APP_NAME}.app"
 ls -lh dist

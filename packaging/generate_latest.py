@@ -46,14 +46,12 @@ def artifact_for(artifacts_dir: Path, pattern: str):
     return matches[0] if matches else None
 
 
-def sign(signer: Path, artifact: Path, version: str) -> str:
-    result = subprocess.run([str(signer), str(artifact), version])
-    if result.returncode != 0:
-        raise SystemExit(f"Signing failed for {artifact}")
-    sig_path = Path(str(artifact) + ".sig")
-    if not sig_path.is_file():
-        raise SystemExit(f"Signer did not create {sig_path}")
-    return sig_path.read_text().strip()
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def main() -> None:
@@ -61,9 +59,6 @@ def main() -> None:
     tag = os.environ.get("GITHUB_REF_NAME")
     if not repo or not tag:
         raise SystemExit("GITHUB_REPOSITORY and GITHUB_REF_NAME are required")
-    signer = Path(os.environ.get("SIGNER", "target/updater-sign/release/updater-sign"))
-    if not signer.is_file():
-        raise SystemExit(f"Signer binary not found: {signer}")
     artifacts_dir = Path(os.environ.get("ARTIFACTS_DIR", "artifacts"))
     version = version_from_cargo()
 
@@ -82,9 +77,8 @@ def main() -> None:
         if artifact is None:
             print(f"warning: no artifact for {platform} ({pattern})", file=sys.stderr)
             continue
-        signature = sign(signer, artifact, version)
         url = f"https://github.com/{repo}/releases/download/{tag}/{artifact.name}"
-        platforms[platform] = {"signature": signature, "url": url}
+        platforms[platform] = {"sha256": sha256_file(artifact), "url": url}
         artifacts.append(artifact)
         print(f"{platform}: {artifact.name}")
 
@@ -101,9 +95,7 @@ def main() -> None:
 
     sums = []
     for artifact in sorted(artifacts):
-        for path in (artifact, Path(str(artifact) + ".sig")):
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            sums.append(f"{digest}  {path.name}")
+        sums.append(f"{sha256_file(artifact)}  {artifact.name}")
     sums.append(f"{hashlib.sha256(Path('latest.json').read_bytes()).hexdigest()}  latest.json")
     Path("SHA256SUMS").write_text("\n".join(sorted(sums)) + "\n")
     print(json.dumps(latest, indent=2))
