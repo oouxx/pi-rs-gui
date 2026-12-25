@@ -72,7 +72,6 @@ def main() -> None:
         "linux-aarch64": "linux-aarch64/*_aarch64.tar.gz",
         "windows-x86_64": "windows-x86_64/*_x64-setup.exe",
         "windows-aarch64": "windows-aarch64/*_arm64-setup.exe",
-        "darwin-x86_64": "macos-x86_64/*_x64.app.tar.gz",
         "darwin-aarch64": "macos-aarch64/*_aarch64.app.tar.gz",
     }
 

@@ -112,8 +112,8 @@ The app reads standard pi-rs configuration files and environment variables:
 
 1. Bump `version` in `Cargo.toml` and commit.
 2. Tag `v<version>` (must match `Cargo.toml`) and push the tag.
-3. `.github/workflows/build.yml` builds x86_64/aarch64 binaries for Linux,
-   macOS and Windows, packages platform artifacts, signs every artifact with
+3. `.github/workflows/build.yml` builds x86_64/aarch64 binaries for Linux
+   and Windows plus Apple Silicon macOS, packages platform artifacts, signs every artifact with
    the Minisign key from the `TAURI_SIGNING_PRIVATE_KEY` and
    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets, and publishes
    `latest.json` plus `SHA256SUMS` to the GitHub Release.
