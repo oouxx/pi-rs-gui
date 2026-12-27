@@ -319,6 +319,55 @@ impl ChatView {
             .collect()
     }
 
+    /// A run that died mid-tool leaves work the context still waits on.
+    fn render_pending_run_bar(
+        &mut self,
+        pending: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dangling = pending.get("dangling").and_then(Value::as_u64).unwrap_or(0);
+        let label = if dangling > 0 {
+            tf("pendingRun.dangling", &[("count", dangling.to_string())])
+        } else {
+            t("pendingRun.unanswered")
+        };
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .px_6()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.primary.opacity(0.35))
+            .bg(theme.primary.opacity(0.06))
+            .child(
+                Icon::new(IconName::CircleAlert)
+                    .size(px(15.))
+                    .text_color(theme.primary),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(label),
+            )
+            .child(
+                Button::new("pending-run-resume")
+                    .primary()
+                    .xsmall()
+                    .label(t("pendingRun.resume"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.chat.update(cx, |chat, cx| chat.resume_pending(cx));
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_approval_bar(
         &mut self,
         pending: &[crate::state::tool_policy::PendingApproval],
@@ -410,6 +459,14 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Re-read the session's draft into the composer (a stopped run gave its
+    /// queued inputs back).
+    pub fn reload_composer_draft(&mut self, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.reload_draft(cx));
+        cx.notify();
+    }
+
     /// Open the side panel on one tab (a command's handler).
     pub fn open_side_tab(&mut self, tab: SideTab, cx: &mut Context<Self>) {
         self.side_panel_open = true;
@@ -419,6 +476,29 @@ impl ChatView {
             crate::prefs::set_side_panel_tab(&session, Some(tab.as_str()));
         }
         cx.notify();
+    }
+
+    /// Start a new context without a handoff note (the command palette's).
+    pub fn reset_context(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        let shell = self.shell.clone();
+        cx.spawn(async move |_this, cx| {
+            let result = backend
+                .run(async move { service::reset_context(&store, None).await })
+                .await;
+            if let Err(error) = result {
+                let _ = shell.update(cx, |root, cx| {
+                    root.toast(
+                        ToastVariant::Error,
+                        t("chat.handoffFailed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// `/compact`: compact this session's context (the command palette's).
@@ -2096,6 +2176,7 @@ impl Render for ChatView {
         let terminal_open = self.terminal_open;
         let side_panel_open = self.side_panel_open;
         let pending = self.pending_approvals(cx);
+        let pending_run = self.chat.read(cx).pending_run.clone();
         let timeline_panel = v_flex().size_full().min_h_0().child(timeline);
         let resizable_state = self.resizable_state.clone();
         let side_state = self.side_state.clone();
@@ -2136,6 +2217,9 @@ impl Render for ChatView {
             )
             .child(overlays)
             .when(self.find.open, |el| el.children(find_bar))
+            .when_some(pending_run, |el, run| {
+                el.child(self.render_pending_run_bar(&run, cx))
+            })
             .when(!pending.is_empty(), |el| {
                 el.child(self.render_approval_bar(&pending, cx))
             })

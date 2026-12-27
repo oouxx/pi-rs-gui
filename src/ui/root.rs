@@ -100,6 +100,12 @@ impl AppRoot {
             ChatEvent::Toast(toast) => this.push_toast(toast.clone(), cx),
             ChatEvent::TerminalOutput { .. } => {}
             ChatEvent::ConfigChanged(file) => this.on_config_changed(file.clone(), cx),
+            ChatEvent::DraftRestored(session) => {
+                if this.chat.read(cx).active_session_id.as_deref() == Some(session.as_str()) {
+                    this.chat_view
+                        .update(cx, |view, cx| view.reload_composer_draft(cx));
+                }
+            }
             ChatEvent::SessionFinished { title, failed } => {
                 if this.notifications_enabled {
                     let heading = if *failed {
@@ -410,6 +416,10 @@ impl AppRoot {
             "showSubagents" => self.show_side_tab(SideTab::Subagents, cx),
             "stopRun" => {
                 self.chat.update(cx, |chat, cx| chat.stop(cx));
+            }
+            "handoffContext" => {
+                self.chat_view
+                    .update(cx, |view, cx| view.reset_context(cx));
             }
             "compactSession" => {
                 self.chat_view

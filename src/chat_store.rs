@@ -75,6 +75,9 @@ pub enum ChatEvent {
     SessionFinished { title: String, failed: bool },
     TerminalOutput { session_id: String, data: String },
     ConfigChanged(String),
+    /// The session's draft gained text from outside the composer (a stopped
+    /// run handing its queued inputs back).
+    DraftRestored(String),
 }
 
 #[derive(Clone, Debug, serde::Serialize, Default)]
@@ -104,6 +107,8 @@ pub struct ChatStore {
     pub streaming: bool,
     pub queued: Vec<QueuedMessage>,
     pub approvals: Vec<crate::state::tool_policy::PendingApproval>,
+    /// Unfinished work a dead run left in the active session's context.
+    pub pending_run: Option<Value>,
     pub retrying: Option<RetryState>,
     pub loading: bool,
     step_offset: usize,
@@ -151,6 +156,7 @@ impl ChatStore {
             streaming: false,
             queued: vec![],
             approvals: vec![],
+            pending_run: None,
             retrying: None,
             loading: true,
             step_offset: 0,
@@ -299,6 +305,7 @@ impl ChatStore {
     /// Start loading the transcript and status for a newly active session.
     fn start_session_view(&mut self, session_id: &str, cx: &mut Context<Self>) {
         self.retrying = None;
+        self.pending_run = None;
         self.streaming = self
             .sessions
             .iter()
@@ -326,6 +333,63 @@ impl ChatStore {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+        self.check_pending_run(session_id, cx);
+    }
+
+    /// Look for work a dead run left behind: dangling tool calls or a context
+    /// that never got its answer.
+    fn check_pending_run(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        let sid = session_id.to_string();
+        let gen = self.transcript_gen;
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::pending_run(&store).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.transcript_gen != gen
+                    || this.active_session_id.as_deref() != Some(sid.as_str())
+                {
+                    return;
+                }
+                let Ok(state) = result else {
+                    return;
+                };
+                if state.get("pending").and_then(Value::as_bool) == Some(true) {
+                    this.pending_run = Some(state);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Repair the dangling tool calls and let the run finish.
+    pub fn resume_pending(&mut self, cx: &mut Context<Self>) {
+        self.pending_run = None;
+        self.streaming = true;
+        cx.notify();
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::resume_pending(&store).await })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.streaming = false;
+                    this.toast(
+                        ToastVariant::Error,
+                        t("pendingRun.failed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -487,9 +551,49 @@ impl ChatStore {
         .detach();
     }
 
+    /// Take one queued input back (the chip's ×): pi-rs withdraws it by id.
+    pub fn withdraw_queued(&mut self, id: String, cx: &mut Context<Self>) {
+        self.queued.retain(|item| item.id.as_deref() != Some(id.as_str()));
+        cx.notify();
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::withdraw_queued(&store, id).await })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.toast(
+                        ToastVariant::Error,
+                        t("composer.withdrawFailed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.streaming = false;
         self.retrying = None;
+        // Queued inputs the stop left behind go back into the draft, so nothing
+        // the person typed is lost with the run.
+        let leftover = std::mem::take(&mut self.queued);
+        if !leftover.is_empty() {
+            if let Some(session) = self.active_session_id.clone() {
+                let draft = crate::prefs::draft(&session);
+                let text = queued_text(&leftover);
+                let merged = if draft.trim().is_empty() {
+                    text
+                } else {
+                    format!("{draft}\n\n{text}")
+                };
+                crate::prefs::set_draft(&session, &merged);
+                cx.emit(ChatEvent::DraftRestored(session));
+            }
+        }
         cx.notify();
         let backend = self.backend.clone();
         let store = backend.store().clone();
@@ -663,6 +767,7 @@ impl ChatStore {
                 "(attachment)".to_string()
             };
             let chip = QueuedMessage {
+                id: None,
                 text: chip_text,
                 mode,
             };
@@ -680,7 +785,8 @@ impl ChatStore {
                 let ok = result.is_ok();
                 let _ = this.update(cx, |this, cx| {
                     if let Err(error) = result {
-                        this.queued.retain(|item| item != &chip);
+                        this.queued
+                            .retain(|item| item.text != chip.text || item.mode != chip.mode);
                         let description = tf(
                             "composer.queueFailedHint",
                             &[("message", error.to_string())],

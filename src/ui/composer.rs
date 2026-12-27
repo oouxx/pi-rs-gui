@@ -162,6 +162,23 @@ impl Composer {
         cx.notify();
     }
 
+    /// Re-read the draft from the store: the composer is not the only writer
+    /// (a stopped run hands its queued inputs back).
+    pub fn reload_draft(&mut self, cx: &mut Context<Self>) {
+        let draft = self
+            .session_id
+            .as_deref()
+            .map(crate::prefs::draft)
+            .unwrap_or_default();
+        let input = self.input.clone();
+        if let Some(handle) = cx.windows().into_iter().next() {
+            let _ = handle.update(cx, |_, window, cx| {
+                input.update(cx, |state, cx| state.set_value(draft.clone(), window, cx));
+            });
+        }
+        cx.notify();
+    }
+
     fn load_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self
             .session_id
@@ -768,6 +785,29 @@ impl Composer {
                 });
                 true
             }
+            "/handoff" => {
+                let backend = self.backend.clone();
+                let store = backend.store().clone();
+                let note = (!arg.is_empty()).then_some(arg);
+                let shell = self.shell.clone();
+                cx.spawn(async move |_this, cx| {
+                    let result = backend
+                        .run(async move { service::reset_context(&store, note).await })
+                        .await;
+                    if let Err(error) = result {
+                        let _ = shell.update(cx, |root, cx| {
+                            root.toast(
+                                ToastVariant::Error,
+                                t("chat.handoffFailed"),
+                                Some(error.to_string()),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+                true
+            }
             "/compact" => {
                 let backend = self.backend.clone();
                 let store = backend.store().clone();
@@ -1126,11 +1166,23 @@ impl Composer {
         menu.into_any_element()
     }
 
-    fn render_queue_chips(&self, queued: &[QueuedMessage], theme: &gpui_kit::component::theme::Theme) -> AnyElement {
+    fn render_queue_chips(
+        &self,
+        queued: &[QueuedMessage],
+        theme: &gpui_kit::component::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         h_flex()
             .flex_wrap()
             .gap_1p5()
             .children(queued.iter().map(|item| {
+                let withdraw = item.id.clone().map(|id| {
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.chat
+                            .update(cx, |chat, cx| chat.withdraw_queued(id.clone(), cx));
+                    })
+                });
                 h_flex()
                     .px_2p5()
                     .py_1()
@@ -1157,6 +1209,24 @@ impl Composer {
                             .text_color(theme.muted_foreground)
                             .child(item.text.clone()),
                     )
+                    .when_some(withdraw, |el, withdraw| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "queue-withdraw-{}",
+                                    item.id.clone().unwrap_or_default()
+                                )))
+                                .cursor_pointer()
+                                .rounded_full()
+                                .hover(|style| style.bg(theme.muted))
+                                .on_click(withdraw)
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(px(11.))
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        )
+                    })
             }))
             .into_any_element()
     }
@@ -1453,7 +1523,7 @@ impl Render for Composer {
         let queue_chips = if queued.is_empty() {
             None
         } else {
-            Some(self.render_queue_chips(&queued, &theme))
+            Some(self.render_queue_chips(&queued, &theme, cx))
         };
         v_flex()
             .w_full()

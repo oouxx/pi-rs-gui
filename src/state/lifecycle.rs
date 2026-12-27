@@ -128,6 +128,57 @@ impl Store {
         Ok(self.state.lock().await.clone())
     }
 
+    /// Unfinished work a dead run left in the selected session's context.
+    pub async fn pending_run(self: &Arc<Self>) -> Result<serde_json::Value, String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Ok(serde_json::json!({ "pending": false }));
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::PendingRun { reply })
+            .await
+    }
+
+    /// Repair the dangling tool calls and run on until the context is settled.
+    pub async fn resume_pending(self: &Arc<Self>) -> Result<(), String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::ResumePending { reply })
+            .await?
+    }
+
+    /// Start a new context in the selected session, optionally carrying a
+    /// handoff note (pi-rs `reset_context`).
+    pub async fn reset_context(self: &Arc<Self>, note: Option<String>) -> Result<(), String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::ResetContext {
+            note: note.clone(),
+            reply,
+        })
+        .await?
+    }
+
+    /// Take one queued input back (pi-rs `withdraw_queued`).
+    pub async fn withdraw_queued(self: &Arc<Self>, id: String) -> Result<bool, String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::WithdrawQueued {
+            id: id.clone(),
+            reply,
+        })
+        .await
+    }
+
     /// The selected session's tools, each with whether it is active.
     pub async fn session_tools(self: &Arc<Self>) -> Result<Vec<serde_json::Value>, String> {
         let sid = self.state.lock().await.selected_session_id.clone();

@@ -177,6 +177,8 @@ pub enum QueueMode {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueuedMessage {
+    /// pi-rs's id for the queued input; `withdraw_queued` takes it back by this.
+    pub id: Option<String>,
     pub text: String,
     pub mode: QueueMode,
 }
@@ -685,25 +687,57 @@ pub fn deliver_queued_user_message(
     true
 }
 
-/// Map a forwarded `queue_update` payload onto composer chips.
+/// Map a forwarded `queue_update` payload onto composer chips. The items with
+/// ids come from pi-rs 1.87.26; the plain lists stay as the fallback.
 pub fn queued_from_queue_update(data: &Value) -> Vec<QueuedMessage> {
     let mut chips = Vec::new();
-    let mut push = |items: Option<&Value>, mode: QueueMode| {
-        let Some(Value::Array(items)) = items else {
+    let mut push = |key: &str, items_key: &str, mode: QueueMode| {
+        let items = data
+            .get(items_key)
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty());
+        if let Some(items) = items {
+            for item in items {
+                let Some(text) = item.get("text").and_then(Value::as_str) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                chips.push(QueuedMessage {
+                    id: item.get("id").and_then(Value::as_str).map(str::to_string),
+                    text: text.to_string(),
+                    mode,
+                });
+            }
+            return;
+        }
+        let Some(Value::Array(texts)) = data.get(key) else {
             return;
         };
-        for item in items {
-            if let Some(text) = item.as_str().filter(|text| !text.is_empty()) {
+        for text in texts {
+            if let Some(text) = text.as_str().filter(|text| !text.is_empty()) {
                 chips.push(QueuedMessage {
+                    id: None,
                     text: text.to_string(),
                     mode,
                 });
             }
         }
     };
-    push(data.get("steering"), QueueMode::Steer);
-    push(data.get("follow_up"), QueueMode::FollowUp);
+    push("steering", "steeringItems", QueueMode::Steer);
+    push("follow_up", "followUpItems", QueueMode::FollowUp);
     chips
+}
+
+/// The text a stopped run's queued inputs come back as in the composer: one
+/// per line, in queue order.
+pub fn queued_text(queued: &[QueuedMessage]) -> String {
+    queued
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Drop the chip for a message pi-rs refused to queue (`queue_error`).

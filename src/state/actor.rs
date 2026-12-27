@@ -52,6 +52,11 @@ const GUI_SLASH_COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ),
     ("theme", "Switch the color theme", Some("<light|dark|system>")),
     ("mcp", "Open MCP settings", None),
+    (
+        "handoff",
+        "Start a new context, carrying a handoff note",
+        Some("<note>"),
+    ),
 ];
 
 pub type SessionCommandSender = mpsc::UnboundedSender<SessionCommand>;
@@ -76,6 +81,26 @@ pub enum SessionCommand {
     },
     /// Abort the current run (if any). Works concurrently with a turn.
     Abort { reply: oneshot::Sender<()> },
+    /// Start a new context: older entries stay in the file, the model sees the
+    /// handoff note (if any) as the first user message of the new one.
+    ResetContext {
+        note: Option<String>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Whether the context still holds unfinished work from a run that died
+    /// (`pending_run_state`).
+    PendingRun {
+        reply: oneshot::Sender<serde_json::Value>,
+    },
+    /// Repair the dangling tool calls and run on until settled.
+    ResumePending {
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Take one queued input back before the run reaches it.
+    WithdrawQueued {
+        id: String,
+        reply: oneshot::Sender<bool>,
+    },
     /// The session's tools with whether each one is active.
     GetTools {
         reply: oneshot::Sender<Vec<serde_json::Value>>,
@@ -266,6 +291,28 @@ impl SessionActor {
             SessionCommand::Continue { reply } => {
                 let _ = reply.send(Ok(()));
                 self.start_turn(TurnInput::Continue).await;
+            }
+            SessionCommand::ResetContext { note, reply } => {
+                let result = self.session.reset_context(note.as_deref()).await;
+                self.emit_transcript().await;
+                let _ = reply.send(result);
+            }
+            SessionCommand::PendingRun { reply } => {
+                let state = self.session.pending_run_state().await;
+                let _ = reply.send(json!({
+                    "pending": state.has_pending_work(),
+                    "dangling": state.dangling_tool_calls.len(),
+                    "needsContinuation": state.needs_continuation,
+                }));
+            }
+            SessionCommand::ResumePending { reply } => {
+                let result = self.session.resume_pending().await.map(|_| ());
+                self.emit_transcript().await;
+                let _ = reply.send(result);
+            }
+            SessionCommand::WithdrawQueued { id, reply } => {
+                let withdrawn = self.session.withdraw_queued(&id).await.is_some();
+                let _ = reply.send(withdrawn);
             }
             SessionCommand::GetTools { reply } => {
                 let active = self.session.get_active_tool_names().await;

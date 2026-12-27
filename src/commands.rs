@@ -130,6 +130,14 @@ pub const COMMANDS: &[CommandDefinition] = &[
         scope: CommandScope::Chat,
     },
     CommandDefinition {
+        id: "handoffContext",
+        label_key: "commands.handoffContext",
+        icon: IconName::RefreshCw,
+        default_binding: "",
+        keywords: "handoff reset new context start over",
+        scope: CommandScope::Chat,
+    },
+    CommandDefinition {
         id: "compactSession",
         label_key: "commands.compactSession",
         icon: IconName::SlidersHorizontal,

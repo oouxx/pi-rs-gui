@@ -593,6 +593,28 @@ pub async fn reload_settings(store: &Arc<Store>) -> Result<(), AppError> {
     Ok(())
 }
 
+// ── Interrupted runs ──
+
+pub async fn pending_run(store: &Arc<Store>) -> Result<serde_json::Value, AppError> {
+    store.pending_run().await.map_err(AppError::from)
+}
+
+pub async fn resume_pending(store: &Arc<Store>) -> Result<(), AppError> {
+    store.resume_pending().await.map_err(AppError::from)
+}
+
+// ── Context handoff ──
+
+pub async fn reset_context(store: &Arc<Store>, note: Option<String>) -> Result<(), AppError> {
+    store.reset_context(note).await.map_err(AppError::from)
+}
+
+// ── Queued inputs ──
+
+pub async fn withdraw_queued(store: &Arc<Store>, id: String) -> Result<bool, AppError> {
+    store.withdraw_queued(id).await.map_err(AppError::from)
+}
+
 // ── Tool approval ──
 
 pub async fn answer_approval(id: String, decision: String) -> Result<bool, AppError> {
