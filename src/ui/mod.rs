@@ -6,6 +6,7 @@ pub mod message;
 pub mod models;
 pub mod root;
 pub mod settings;
+pub mod side_panel;
 pub mod skills;
 pub mod terminal;
 

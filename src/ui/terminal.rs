@@ -111,6 +111,12 @@ impl TerminalDock {
         cx.notify();
     }
 
+    /// Start another shell tab in the dock.
+    pub fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.start_tab(cx);
+        cx.notify();
+    }
+
     pub fn shutdown(&mut self, cx: &mut Context<Self>) {
         let had_sessions = !self.tabs.is_empty() || self.starting;
         self.session_gen = self.session_gen.wrapping_add(1);
@@ -657,7 +663,7 @@ fn control_byte(key: &str) -> Option<u8> {
 }
 
 fn is_global_shortcut(keystroke: &gpui::Keystroke, cx: &App) -> bool {
-    crate::keybindings::DEFINITIONS.iter().any(|definition| {
+    crate::keybindings::definitions().iter().any(|definition| {
         let binding = crate::keybindings::binding(definition.id);
         crate::keybindings::matches(keystroke, cx, &binding)
     })

@@ -739,6 +739,11 @@ impl Composer {
         cx.notify();
     }
 
+    /// Run a built-in slash command from outside the field (the command palette).
+    pub fn run_slash(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.try_handle_slash(text, cx)
+    }
+
     fn try_handle_slash(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let mut parts = text.split_whitespace();
         let command = parts.next().unwrap_or("");
@@ -1191,7 +1196,7 @@ impl Composer {
                                 .right(px(2.))
                                 .size(px(16.))
                                 .rounded_md()
-                                .bg(gpui::black().opacity(0.5))
+                                .bg(crate::theme::media_scrim())
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1203,7 +1208,7 @@ impl Composer {
                                 .child(
                                     Icon::new(IconName::X)
                                         .size(px(10.))
-                                        .text_color(gpui::white()),
+                                        .text_color(crate::theme::media_ink()),
                                 ),
                         )
                         .into_any_element()

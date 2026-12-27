@@ -462,6 +462,35 @@ pub async fn file_completions(
     Ok(crate::state::files::file_completions(&cwd, &query))
 }
 
+// ── Side panel: files, changes, subagents ──
+
+pub async fn list_dir(cwd: Option<String>, rel: String) -> Result<Vec<serde_json::Value>, AppError> {
+    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::files::list_dir(&cwd, &rel)
+}
+
+pub async fn read_workspace_file(
+    cwd: Option<String>,
+    path: String,
+) -> Result<String, AppError> {
+    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::files::read_text_file(&path, &cwd)
+}
+
+pub async fn git_status(cwd: Option<String>) -> Result<Vec<serde_json::Value>, AppError> {
+    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::git::status(&cwd)
+}
+
+pub async fn git_diff(
+    cwd: Option<String>,
+    path: String,
+    untracked: bool,
+) -> Result<String, AppError> {
+    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::git::diff(&cwd, &path, untracked)
+}
+
 // ── Terminal ──
 
 pub async fn terminal_start(store: &Arc<Store>, cwd: Option<String>) -> Result<String, AppError> {
@@ -545,6 +574,12 @@ pub async fn get_session_info(
     session_id: String,
 ) -> Result<serde_json::Value, AppError> {
     Ok(store.get_session_info(&session_id).await)
+}
+
+// ── Continue a failed run ──
+
+pub async fn continue_session(store: &Arc<Store>) -> Result<(), AppError> {
+    store.continue_session().await.map_err(AppError::from)
 }
 
 // ── Manual compaction (/compact) ──

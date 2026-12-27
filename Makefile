@@ -49,14 +49,15 @@ WIN_SCRIPT = $$version = "$(VERSION)"; $$root = (Get-Location).Path; $$iscc = Jo
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build run test check driver clean package install package-macos package-linux package-windows install-macos install-linux install-windows latest
+.PHONY: help build run test check check-tokens driver clean package install package-macos package-linux package-windows install-macos install-linux install-windows latest
 
 help:
 	@printf '%s\n' \
 		'build            构建 release 二进制' \
 		'run              运行应用' \
 		'test             运行测试' \
-		'check            cargo check --locked' \
+		'check            cargo check --locked + 颜色 token 检查' \
+		'check-tokens     禁止 src/theme.rs 之外出现裸色值' \
 		'driver           启用 GPUI Kit driver 运行' \
 		'package          当前平台的发布包' \
 		'install          编译并安装应用' \
@@ -78,8 +79,19 @@ run:
 test:
 	$(CARGO) test --bin pi-rs-gui
 
-check:
+check: check-tokens
 	$(CARGO) check --locked
+
+check-tokens:
+	@bad=$$(grep -rnE '(rgb|rgba|hsla)\(|gpui::(black|white)\(|color\(0x' src --include='*.rs' \
+		| grep -v '^src/theme.rs' \
+		| grep -v '^src/ui/terminal.rs' \
+		| grep -v 'transparent_black' || true); \
+	if [ -n "$$bad" ]; then \
+		echo "raw colours outside src/theme.rs (use the theme's semantic tokens):"; \
+		echo "$$bad"; \
+		exit 1; \
+	fi
 
 driver:
 	$(CARGO) run --features driver

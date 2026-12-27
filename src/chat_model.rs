@@ -826,3 +826,133 @@ pub fn tool_result_payload(result: &Value) -> (String, Option<Value>, Vec<ImageB
     }
     (text, result.get("details").cloned(), images)
 }
+
+// ── Transcript detail level ─────────────────────────────────
+
+pub const DETAIL_LEVEL_MIN: u8 = 1;
+pub const DETAIL_LEVEL_MAX: u8 = 4;
+pub const DETAIL_LEVEL_DEFAULT: u8 = 2;
+
+pub fn canonical_detail_level(value: u8) -> u8 {
+    if value == 0 {
+        return DETAIL_LEVEL_DEFAULT;
+    }
+    value.clamp(DETAIL_LEVEL_MIN, DETAIL_LEVEL_MAX)
+}
+
+// ── Assistant rows ──────────────────────────────────────────
+
+/// One step of a run: a note the agent wrote before calling tools, its
+/// thinking, a tool call or a picture.
+#[derive(Clone, Copy, Debug)]
+pub enum RunStep<'a> {
+    Note(&'a str),
+    Thinking(&'a str),
+    Tool(&'a ToolCallBlock),
+    Image(&'a ImageBlock),
+}
+
+/// What the transcript draws for an assistant message, in order.
+#[derive(Clone, Debug)]
+pub enum MsgRow<'a> {
+    Answer(&'a str),
+    Run(Vec<RunStep<'a>>),
+}
+
+/// The step of a run that is still going on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunGoing {
+    Note,
+    Thinking,
+    Tool(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunSummary {
+    pub steps: usize,
+    pub thinking: usize,
+    pub failed: usize,
+    pub tools: Vec<(String, usize)>,
+    pub going: Option<RunGoing>,
+}
+
+/// Group an assistant message's blocks into answers and runs. A run is
+/// everything between two answers: notes, thinking, tool calls and pictures.
+/// `live` marks the message still being streamed, whose last text shows as an
+/// answer before the run is known to be over.
+pub fn assistant_rows(msg: &DisplayMessage, live: bool) -> Vec<MsgRow<'_>> {
+    let last_tool = msg
+        .blocks
+        .iter()
+        .rposition(|block| matches!(block, Block::ToolCall(_)));
+    let last_text = msg
+        .blocks
+        .iter()
+        .rposition(|block| matches!(block, Block::Text { .. }));
+    let mut rows: Vec<MsgRow<'_>> = Vec::new();
+    let mut run: Vec<RunStep<'_>> = Vec::new();
+    for (index, block) in msg.blocks.iter().enumerate() {
+        match block {
+            Block::Text { text } => {
+                let answer =
+                    last_tool.map_or(true, |tool| index > tool) || (live && Some(index) == last_text);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if answer {
+                    if !run.is_empty() {
+                        rows.push(MsgRow::Run(std::mem::take(&mut run)));
+                    }
+                    rows.push(MsgRow::Answer(text));
+                } else {
+                    run.push(RunStep::Note(text));
+                }
+            }
+            Block::Thinking { thinking } => run.push(RunStep::Thinking(thinking)),
+            Block::ToolCall(call) => run.push(RunStep::Tool(call)),
+            Block::Image(image) => run.push(RunStep::Image(image)),
+        }
+    }
+    if !run.is_empty() {
+        rows.push(MsgRow::Run(run));
+    }
+    rows
+}
+
+pub fn run_summary(steps: &[RunStep<'_>]) -> RunSummary {
+    let mut summary = RunSummary::default();
+    for step in steps {
+        match step {
+            RunStep::Note(_) => summary.steps += 1,
+            RunStep::Thinking(_) => summary.thinking += 1,
+            RunStep::Tool(call) => {
+                summary.steps += 1;
+                if call.is_error || call.status == Some(ToolStatus::Error) {
+                    summary.failed += 1;
+                }
+                match summary.tools.iter_mut().find(|(name, _)| *name == call.name) {
+                    Some((_, count)) => *count += 1,
+                    None => summary.tools.push((call.name.clone(), 1)),
+                }
+            }
+            RunStep::Image(_) => {}
+        }
+    }
+    summary.going = match steps.last() {
+        Some(RunStep::Tool(call)) if matches!(call.status, None | Some(ToolStatus::Running)) => {
+            Some(RunGoing::Tool(call.name.clone()))
+        }
+        Some(RunStep::Thinking(_)) => Some(RunGoing::Thinking),
+        Some(RunStep::Note(_)) => Some(RunGoing::Note),
+        _ => None,
+    };
+    summary
+}
+
+/// The newest thinking text of a run, for the live line's detail.
+pub fn run_last_thinking<'a>(steps: &[RunStep<'a>]) -> Option<&'a str> {
+    steps.iter().rev().find_map(|step| match step {
+        RunStep::Thinking(text) if !text.trim().is_empty() => Some(*text),
+        _ => None,
+    })
+}

@@ -5,66 +5,19 @@
 
 use gpui::{App, Keystroke};
 
-use crate::i18n::t;
 use crate::prefs;
 
-pub struct KeybindingDefinition {
-    pub id: &'static str,
-    pub label_key: &'static str,
-    pub default_binding: &'static str,
-}
+use crate::commands::{self, CommandDefinition};
 
-pub const DEFINITIONS: &[KeybindingDefinition] = &[
-    KeybindingDefinition {
-        id: "newThread",
-        label_key: "keybindings.newThread",
-        default_binding: "Mod+N",
-    },
-    KeybindingDefinition {
-        id: "focusComposer",
-        label_key: "keybindings.focusComposer",
-        default_binding: "Mod+K",
-    },
-    KeybindingDefinition {
-        id: "openSettings",
-        label_key: "keybindings.openSettings",
-        default_binding: "Mod+,",
-    },
-    KeybindingDefinition {
-        id: "findInChat",
-        label_key: "keybindings.findInChat",
-        default_binding: "Mod+F",
-    },
-    KeybindingDefinition {
-        id: "toggleTerminal",
-        label_key: "keybindings.toggleTerminal",
-        default_binding: "Mod+J",
-    },
-    KeybindingDefinition {
-        id: "cycleModel",
-        label_key: "keybindings.cycleModel",
-        default_binding: "Mod+P",
-    },
-    KeybindingDefinition {
-        id: "cycleModelBackward",
-        label_key: "keybindings.cycleModelBackward",
-        default_binding: "Mod+Shift+P",
-    },
-];
-
-pub fn definition(id: &str) -> Option<&'static KeybindingDefinition> {
-    DEFINITIONS.iter().find(|item| item.id == id)
-}
-
-/// Effective binding for `id` (custom override or the default).
+/// Effective binding for `id` (custom override or its declared default).
 pub fn binding(id: &str) -> String {
     if let Some(custom) = prefs::keybinding_override(id) {
         if custom.contains('+') {
             return custom;
         }
     }
-    definition(id)
-        .map(|item| item.default_binding.to_string())
+    commands::definition(id)
+        .map(|command| command.default_binding.to_string())
         .unwrap_or_default()
 }
 
@@ -76,15 +29,20 @@ pub fn reset_all() {
     prefs::clear_keybinding_overrides();
 }
 
-pub fn label(def: &KeybindingDefinition) -> String {
-    t(def.label_key)
+pub fn label(command: &CommandDefinition) -> String {
+    commands::label(command)
+}
+
+/// The commands a key can be bound to (the ones with a default binding).
+pub fn definitions() -> Vec<&'static CommandDefinition> {
+    commands::bindable()
 }
 
 /// The definition whose binding collides with `binding`, excluding `id`.
-pub fn conflict(id: &str, binding: &str) -> Option<&'static KeybindingDefinition> {
-    DEFINITIONS
-        .iter()
-        .find(|item| item.id != id && self::binding(item.id) == binding)
+pub fn conflict(id: &str, binding: &str) -> Option<&'static CommandDefinition> {
+    commands::COMMANDS.iter().find(|command| {
+        command.id != id && !command.default_binding.is_empty() && self::binding(command.id) == binding
+    })
 }
 
 /// Display tokens, e.g. `["Cmd/Ctrl", "Shift", "P"]`.

@@ -28,6 +28,7 @@ pub struct SessionItem {
     pub status: String,
     pub cwd: Option<String>,
     pub preview: String,
+    pub unread: bool,
 }
 
 impl From<&SessionRecord> for SessionItem {
@@ -43,6 +44,7 @@ impl From<&SessionRecord> for SessionItem {
             status: record.status.clone(),
             cwd: record.cwd.clone(),
             preview: record.preview.clone(),
+            unread: false,
         }
     }
 }
@@ -185,6 +187,34 @@ impl ChatStore {
         self.sidebar_revision = self.sidebar_revision.wrapping_add(1);
     }
 
+    /// Recompute which sessions are unread: a session with a stored read mark
+    /// whose newest activity is past it. The active session always reads the
+    /// newest activity, and a session seen for the first time starts read.
+    fn refresh_read_marks(&mut self) {
+        let active = self.active_session_id.clone().unwrap_or_default();
+        let mut marks = crate::prefs::read_marks();
+        if let Some(item) = self.sessions.iter().find(|s| s.id == active) {
+            if marks.get(&active).map(String::as_str) != Some(item.updated_at.as_str()) {
+                crate::prefs::set_read_mark(&active, &item.updated_at);
+                marks.insert(active.clone(), item.updated_at.clone());
+            }
+        }
+        for session in &mut self.sessions {
+            let known = match marks.get(&session.id) {
+                Some(mark) => mark,
+                None => {
+                    crate::prefs::set_read_mark(&session.id, &session.updated_at);
+                    marks.insert(session.id.clone(), session.updated_at.clone());
+                    marks
+                        .get(&session.id)
+                        .expect("mark just stored")
+                }
+            };
+            session.unread = session.id != active
+                && session.updated_at.as_str() > known.as_str();
+        }
+    }
+
     pub fn toast(
         &mut self,
         variant: ToastVariant,
@@ -219,6 +249,7 @@ impl ChatStore {
         let previous = self.sessions.clone();
         self.sessions = state.sessions.iter().map(SessionItem::from).collect();
         self.loading = false;
+        self.refresh_read_marks();
 
         let sessions = self.sessions.clone();
         for session in &sessions {
@@ -299,6 +330,7 @@ impl ChatStore {
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         let previous = self.active_session_id.clone();
         self.active_session_id = Some(session_id.clone());
+        self.refresh_read_marks();
         self.touch_sidebar();
         self.switching = true;
         self.streaming = self
@@ -462,6 +494,36 @@ impl ChatStore {
             let _ = backend
                 .run(async move { service::cancel_current_run(&store).await })
                 .await;
+        })
+        .detach();
+    }
+
+    /// Continue the context after a failed run without typing a new message.
+    pub fn continue_run(&mut self, cx: &mut Context<Self>) {
+        if self.streaming {
+            return;
+        }
+        self.streaming = true;
+        self.retrying = None;
+        cx.notify();
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::continue_session(&store).await })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.streaming = false;
+                    this.toast(
+                        ToastVariant::Error,
+                        t("chat.continueFailed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

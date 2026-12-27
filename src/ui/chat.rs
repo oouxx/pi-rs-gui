@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::resizable::{resizable_panel, v_resizable, ResizableState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable, ResizableState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
@@ -32,6 +32,7 @@ use crate::service;
 use crate::ui::composer::Composer;
 use crate::ui::message::{render_message, resolve_image_source};
 use crate::ui::root::AppRoot;
+use crate::ui::side_panel::{SidePanel, SidePanelEvent, SideTab};
 use crate::ui::terminal::{TerminalDock, TerminalEvent};
 use crate::ui::{format_tokens, json_str, workspace_label, SessionInfo, SessionModelState, SessionUsage};
 
@@ -49,7 +50,9 @@ pub struct ChatView {
     shell: gpui::WeakEntity<AppRoot>,
     composer: Entity<Composer>,
     terminal_dock: Entity<TerminalDock>,
+    side_panel: Entity<SidePanel>,
     resizable_state: Entity<ResizableState>,
+    side_state: Entity<ResizableState>,
     focus_handle: FocusHandle,
     find_input: Entity<InputState>,
     model_search: Entity<InputState>,
@@ -78,6 +81,10 @@ pub struct ChatView {
     last_session: Option<String>,
     last_streaming: bool,
     terminal_open: bool,
+    pending_jump: Option<(String, String)>,
+    highlight: Option<String>,
+    side_panel_open: bool,
+    side_tab: SideTab,
     find: FindState,
     _subscriptions: Vec<Subscription>,
 }
@@ -131,7 +138,9 @@ impl ChatView {
         let terminal_dock = cx.new(|cx| {
             TerminalDock::new(cx, backend.clone(), chat.clone(), shell.clone())
         });
+        let side_panel = cx.new(|cx| SidePanel::new(cx, backend.clone(), chat.clone()));
         let resizable_state = cx.new(|_| ResizableState::default());
+        let side_state = cx.new(|_| ResizableState::default());
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("chat.findInChat")));
         let model_search = cx
             .new(|cx| InputState::new(window, cx).placeholder(t("models.typeToSearch")));
@@ -156,6 +165,21 @@ impl ChatView {
                 TerminalEvent::ClosePanel => this.close_terminal(cx),
             }
         }));
+        subscriptions.push(cx.subscribe(&side_panel, |this, _, event: &SidePanelEvent, cx| {
+            match event {
+                SidePanelEvent::AskAgent(text) => {
+                    let text = text.clone();
+                    let Some(handle) = cx.windows().into_iter().next() else {
+                        return;
+                    };
+                    let composer = this.composer.clone();
+                    let _ = handle.update(cx, |_, window, cx| {
+                        composer.update(cx, |composer, cx| composer.set_text(&text, window, cx));
+                        composer.update(cx, |composer, cx| composer.focus(window, cx));
+                    });
+                }
+            }
+        }));
 
         let mut view = Self {
             backend,
@@ -163,7 +187,9 @@ impl ChatView {
             shell,
             composer,
             terminal_dock,
+            side_panel,
             resizable_state,
+            side_state,
             focus_handle,
             find_input,
             model_search,
@@ -189,6 +215,10 @@ impl ChatView {
             last_session: None,
             last_streaming: false,
             terminal_open: false,
+            pending_jump: None,
+            highlight: None,
+            side_panel_open: false,
+            side_tab: SideTab::Changes,
             find: FindState {
                 open: false,
                 active: 0,
@@ -227,6 +257,101 @@ impl ChatView {
 
     pub fn terminal_open(&self) -> bool {
         self.terminal_open
+    }
+
+    /// Jump to one message of a conversation (a search hit): the message is
+    /// un-paginated, scrolled to and highlighted for a moment.
+    pub fn jump_to_message(
+        &mut self,
+        session_id: String,
+        message_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_jump = Some((session_id, message_id));
+        self.stick_to_bottom = false;
+        self.apply_pending_jump(cx);
+        cx.notify();
+    }
+
+    fn apply_pending_jump(&mut self, cx: &mut Context<Self>) {
+        let Some((session, target)) = self.pending_jump.clone() else {
+            return;
+        };
+        let messages = self.chat.read(cx);
+        if messages.active_session_id.as_deref() != Some(session.as_str()) {
+            return;
+        }
+        let Some(index) = messages.messages.iter().position(|m| m.id == target) else {
+            return;
+        };
+        let messages = &messages.messages;
+        let total = messages.len();
+        let mut visible = self.visible_count.max(PAGE_SIZE);
+        if index < total.saturating_sub(visible) {
+            visible = total - index;
+        }
+        self.visible_count = visible;
+        let hidden = total.saturating_sub(visible);
+        let child_index = (if hidden > 0 { 1 } else { 0 }) + (index - hidden);
+        self.scroll.scroll_to_item(child_index);
+        self.pending_jump = None;
+        self.highlight = Some(target);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2600))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.highlight = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the side panel on one tab (a command's handler).
+    pub fn open_side_tab(&mut self, tab: SideTab, cx: &mut Context<Self>) {
+        self.side_panel_open = true;
+        self.side_tab = tab;
+        self.side_panel.update(cx, |panel, cx| panel.set_tab(tab, cx));
+        if let Some(session) = self.chat.read(cx).active_session_id.clone() {
+            crate::prefs::set_side_panel_tab(&session, Some(tab.as_str()));
+        }
+        cx.notify();
+    }
+
+    /// `/compact`: compact this session's context (the command palette's).
+    pub fn compact_session(&mut self, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.run_slash("/compact", cx));
+    }
+
+    /// Open the terminal dock on a fresh tab.
+    pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_open {
+            self.toggle_terminal(window, cx);
+            return;
+        }
+        self.terminal_dock
+            .update(cx, |dock, cx| dock.new_tab(cx));
+        cx.notify();
+    }
+
+    pub fn toggle_side_panel(&mut self, cx: &mut Context<Self>) {
+        let session = self.chat.read(cx).active_session_id.clone();
+        if self.side_panel_open {
+            self.side_panel_open = false;
+            if let Some(session) = session {
+                crate::prefs::set_side_panel_tab(&session, None);
+            }
+        } else {
+            self.side_panel_open = true;
+            let tab = self.side_tab;
+            self.side_panel.update(cx, |panel, cx| panel.set_tab(tab, cx));
+            if let Some(session) = session {
+                crate::prefs::set_side_panel_tab(&session, Some(tab.as_str()));
+            }
+        }
+        cx.notify();
     }
 
     fn close_terminal(&mut self, cx: &mut Context<Self>) {
@@ -509,6 +634,7 @@ impl ChatView {
         };
         if session != self.last_session {
             self.last_session = session;
+            self.highlight = None;
             self.visible_count = PAGE_SIZE;
             self.expanded.clear();
             self.thinking_started.clear();
@@ -526,6 +652,19 @@ impl ChatView {
             if self.info_open {
                 self.refresh_session_info(cx);
             }
+            let stored = self
+                .last_session
+                .as_deref()
+                .and_then(crate::prefs::side_panel_tab);
+            let tab = stored
+                .as_deref()
+                .and_then(SideTab::from_str)
+                .unwrap_or(SideTab::Changes);
+            self.side_panel_open = stored.is_some();
+            self.side_tab = tab;
+            if self.side_panel_open {
+                self.side_panel.update(cx, |panel, cx| panel.set_tab(tab, cx));
+            }
         }
         if self.last_streaming && !streaming {
             self.refresh_header(cx);
@@ -533,6 +672,9 @@ impl ChatView {
         self.last_streaming = streaming;
         if self.last_streaming && !streaming && self.find.open {
             self.recompute_find_matches(cx);
+        }
+        if self.pending_jump.is_some() {
+            self.apply_pending_jump(cx);
         }
         if self.stick_to_bottom && message_count > 0 {
             self.scroll.scroll_to_bottom();
@@ -544,6 +686,12 @@ impl ChatView {
     }
 
     // ── Expanded cards / images ──
+
+    /// Continue the context after a failed run (the error bubble's button).
+    pub fn continue_run(&mut self, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.continue_run(cx));
+        cx.notify();
+    }
 
     pub fn is_expanded(&self, key: &str) -> bool {
         self.expanded.get(key).copied().unwrap_or(false)
@@ -1060,6 +1208,21 @@ impl ChatView {
                             this.refresh_session_info(cx);
                         }
                         cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("chat-side-panel")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(if self.side_panel_open {
+                        IconName::PanelRightClose
+                    } else {
+                        IconName::PanelRight
+                    })
+                    .size(px(14.)))
+                    .tooltip(t("chat.sidePanel"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_side_panel(cx);
                     })),
             )
             .into_any_element()
@@ -1775,14 +1938,18 @@ impl ChatView {
                 );
             }
             let visible_len = visible.len();
+            let detail = crate::prefs::transcript_detail();
+            let highlight = self.highlight.clone();
             for (index, message) in visible.into_iter().enumerate() {
                 let is_last = index + 1 == visible_len;
-                let element = render_message(self, &message, streaming, is_last, cx);
+                let lit = highlight.as_deref() == Some(message.id.as_str());
+                let element = render_message(self, &message, streaming, is_last, detail, cx);
                 let container = v_flex()
                     .w_full()
                     .max_w(px(760.))
                     .mx_auto()
                     .pb_5()
+                    .when(lit, |el| el.bg(theme.primary.opacity(0.08)).rounded_xl())
                     .child(element);
                 scroll_area = scroll_area.child(container);
             }
@@ -1825,9 +1992,12 @@ impl Render for ChatView {
             None
         };
         let terminal_open = self.terminal_open;
+        let side_panel_open = self.side_panel_open;
         let timeline_panel = v_flex().size_full().min_h_0().child(timeline);
         let resizable_state = self.resizable_state.clone();
+        let side_state = self.side_state.clone();
         let terminal_dock = self.terminal_dock.clone();
+        let side_panel = self.side_panel.clone();
 
         v_flex()
             .relative()
@@ -1838,15 +2008,26 @@ impl Render for ChatView {
             .child(header)
             .child(
                 div().flex_1().min_h_0().w_full().child(
-                    v_resizable("chat-terminal")
-                        .with_state(&resizable_state)
-                        .child(resizable_panel().child(timeline_panel))
+                    h_resizable("chat-side")
+                        .with_state(&side_state)
+                        .child(resizable_panel().child(
+                            v_resizable("chat-terminal")
+                                .with_state(&resizable_state)
+                                .child(resizable_panel().child(timeline_panel))
+                                .child(
+                                    resizable_panel()
+                                        .visible(terminal_open)
+                                        .size(px(280.))
+                                        .size_range(px(140.)..px(560.))
+                                        .child(terminal_dock),
+                                ),
+                        ))
                         .child(
                             resizable_panel()
-                                .visible(terminal_open)
-                                .size(px(280.))
-                                .size_range(px(140.)..px(560.))
-                                .child(terminal_dock),
+                                .visible(side_panel_open)
+                                .size(px(380.))
+                                .size_range(px(280.)..px(760.))
+                                .child(side_panel),
                         ),
                 ),
             )

@@ -128,6 +128,19 @@ impl Store {
         Ok(self.state.lock().await.clone())
     }
 
+    /// Continue the selected session's context after a failed run: pi-rs
+    /// `retry` (`continue_run`) runs the agent on what is already there.
+    pub async fn continue_session(self: &Arc<Self>) -> Result<(), String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::Continue { reply })
+            .await??;
+        Ok(())
+    }
+
     /// Refresh the Store after an import swapped the session: re-register
     /// the actor handle under the new id, rescan the session list, select the
     /// new session, and emit the updated transcript.

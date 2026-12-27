@@ -76,6 +76,9 @@ pub enum SessionCommand {
     },
     /// Abort the current run (if any). Works concurrently with a turn.
     Abort { reply: oneshot::Sender<()> },
+    /// Continue the run the context already holds — after a failed run,
+    /// without typing a new message (pi-rs `retry`, i.e. `continue_run`).
+    Continue { reply: oneshot::Sender<Result<(), String>> },
     SetModel {
         provider: String,
         model_id: String,
@@ -181,6 +184,17 @@ pub struct SessionActor {
     sid_holder: Arc<std::sync::Mutex<String>>,
 }
 
+/// What starts a turn: a prompt from the composer, or a continue of what the
+/// context already holds.
+enum TurnInput {
+    Prompt {
+        text: String,
+        images: Vec<ContentBlock>,
+        streaming_behavior: Option<String>,
+    },
+    Continue,
+}
+
 impl SessionActor {
     /// Create the actor with a pre-built runtime. The runtime's event
     /// subscription (established by the factory) already forwards
@@ -233,7 +247,16 @@ impl SessionActor {
                 reply,
             } => {
                 let _ = reply.send(Ok(()));
-                self.start_turn(text, images, streaming_behavior).await;
+                self.start_turn(TurnInput::Prompt {
+                    text,
+                    images,
+                    streaming_behavior,
+                })
+                .await;
+            }
+            SessionCommand::Continue { reply } => {
+                let _ = reply.send(Ok(()));
+                self.start_turn(TurnInput::Continue).await;
             }
             SessionCommand::Abort { reply } => {
                 let settled = tokio::time::timeout(ABORT_TIMEOUT, self.session.abort())
@@ -521,38 +544,51 @@ impl SessionActor {
     /// A failed run leaves pi-rs's `is_agent_run_active` set (only the settle
     /// path clears it), which makes every later prompt queue behind a dead run
     /// — so the actor is recycled when a failure leaves the session streaming.
-    async fn start_turn(
-        &mut self,
-        text: String,
-        images: Vec<ContentBlock>,
-        streaming_behavior: Option<String>,
-    ) {
+    async fn start_turn(&mut self, input: TurnInput) {
         let session = Arc::clone(&self.session);
         let store = Arc::clone(&self.store);
         let sid = self.session_id.clone();
         // Kept for the rejection path below: a steer/follow-up that pi-rs
         // refuses never entered a queue, so the frontend must drop that chip.
-        let queued_attempt = streaming_behavior.is_some();
-        let queued_text = text.clone();
+        let (queued_attempt, queued_text) = match &input {
+            TurnInput::Prompt {
+                streaming_behavior: Some(_),
+                text,
+                ..
+            } => (true, text.clone()),
+            _ => (false, String::new()),
+        };
 
         let turn = tokio::spawn(async move {
-            // `add_user_text` is no longer public (v1.87); `prompt` is the
-            // equivalent entry point. Prompt templates and skill commands
-            // (`/skill:name`) are expanded by pi-rs; builtin commands never
-            // reach here (the frontend routes them locally).
-            session
-                .prompt(
-                    &text,
-                    Some(PromptOptions {
-                        expand_prompt_templates: Some(true),
-                        images: (!images.is_empty()).then_some(images),
-                        streaming_behavior,
-                        ..Default::default()
-                    }),
-                )
-                .await
-                .map_err(|error| error.to_string())
-                .err()
+            match input {
+                // `add_user_text` is no longer public (v1.87); `prompt` is the
+                // equivalent entry point. Prompt templates and skill commands
+                // (`/skill:name`) are expanded by pi-rs; builtin commands never
+                // reach here (the frontend routes them locally).
+                TurnInput::Prompt {
+                    text,
+                    images,
+                    streaming_behavior,
+                } => session
+                    .prompt(
+                        &text,
+                        Some(PromptOptions {
+                            expand_prompt_templates: Some(true),
+                            images: (!images.is_empty()).then_some(images),
+                            streaming_behavior,
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
+                    .err(),
+                TurnInput::Continue => session
+                    .retry()
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                    .err(),
+            }
         });
 
         let session_after = Arc::clone(&self.session);

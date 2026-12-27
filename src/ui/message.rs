@@ -23,7 +23,8 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::chat_model::{
-    Attachment, Block, DisplayMessage, ImageBlock, Role, ToolCallBlock, ToolStatus,
+    assistant_rows, run_last_thinking, run_summary, Attachment, Block, DisplayMessage, ImageBlock,
+    MsgRow, Role, RunGoing, RunStep, ToolCallBlock, ToolStatus,
 };
 use crate::i18n::{t, tf};
 use crate::ui::chat::ChatView;
@@ -197,6 +198,7 @@ pub fn render_message(
     msg: &DisplayMessage,
     streaming: bool,
     is_last: bool,
+    detail: u8,
     cx: &mut Context<ChatView>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -286,7 +288,8 @@ pub fn render_message(
                         ),
                 );
             }
-            if !msg.blocks.is_empty() {
+            let live = streaming && is_last_assistant;
+            if detail >= 4 {
                 let count = msg.blocks.len();
                 for (index, block) in msg.blocks.iter().enumerate() {
                     let block_streaming = streaming && is_last_assistant && index + 1 == count;
@@ -321,40 +324,118 @@ pub fn render_message(
                         body = body.child(element);
                     }
                 }
-            } else if msg.error_message.is_none() && streaming && is_last_assistant {
-                body = body.child(
-                    h_flex().py_1().child(
-                        div().w(px(3.)).h(px(16.)).rounded_full().bg(theme.primary),
-                    ),
-                );
+                if msg.blocks.is_empty() && msg.error_message.is_none() && live {
+                    body = body.child(
+                        h_flex()
+                            .py_1()
+                            .child(div().w(px(3.)).h(px(16.)).rounded_full().bg(theme.primary)),
+                    );
+                }
+            } else {
+                let rows = assistant_rows(msg, live);
+                let row_count = rows.len();
+                for (index, row) in rows.into_iter().enumerate() {
+                    let key = format!("{}-r{index}", msg.id);
+                    let last_row = index + 1 == row_count;
+                    match row {
+                        MsgRow::Answer(text) => {
+                            body = body.child(render_markdown(&key, text, cx));
+                        }
+                        MsgRow::Run(steps) => {
+                            let row_live = live && last_row;
+                            if detail >= 3 {
+                                let mut pending: Vec<RunStep> = Vec::new();
+                                let mut part = 0usize;
+                                for (step_index, step) in steps.iter().copied().enumerate() {
+                                    match step {
+                                        RunStep::Thinking(text) => {
+                                            if !pending.is_empty() {
+                                                body = body.child(render_run(
+                                                    chat,
+                                                    &format!("{key}-{part}"),
+                                                    &pending,
+                                                    row_live,
+                                                    detail,
+                                                    cx,
+                                                ));
+                                                part += 1;
+                                                pending.clear();
+                                            }
+                                            let thinking_live =
+                                                row_live && step_index + 1 == steps.len();
+                                            body = body.child(render_thinking(
+                                                chat,
+                                                &format!("{key}-t{step_index}"),
+                                                text,
+                                                thinking_live,
+                                                cx,
+                                            ));
+                                        }
+                                        other => pending.push(other),
+                                    }
+                                }
+                                if !pending.is_empty() {
+                                    body = body.child(render_run(
+                                        chat,
+                                        &format!("{key}-{part}"),
+                                        &pending,
+                                        row_live,
+                                        detail,
+                                        cx,
+                                    ));
+                                }
+                            } else {
+                                body = body.child(render_run(chat, &key, &steps, row_live, detail, cx));
+                            }
+                        }
+                    }
+                }
+                if msg.blocks.is_empty() && msg.error_message.is_none() && live {
+                    body = body.child(render_run(chat, &format!("{}-r0", msg.id), &[], true, detail, cx));
+                }
             }
             if let Some(error) = msg.error_message.clone() {
-                body = body.child(
-                    h_flex()
-                        .mt_2()
-                        .px_4()
-                        .py_3()
-                        .gap_2()
-                        .items_start()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(theme.danger.opacity(0.3))
-                        .bg(theme.danger.opacity(0.06))
-                        .child(
-                            Icon::new(IconName::CircleAlert)
-                                .size(px(15.))
-                                .text_color(theme.danger),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .whitespace_normal()
-                                .text_color(theme.danger)
-                                .child(error),
+                let mut error_card = v_flex()
+                    .mt_2()
+                    .px_4()
+                    .py_3()
+                    .gap_2()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.danger.opacity(0.3))
+                    .bg(theme.danger.opacity(0.06))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px(15.))
+                                    .text_color(theme.danger),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .text_color(theme.danger)
+                                    .child(error),
+                            ),
+                    );
+                if is_last_assistant && !streaming {
+                    error_card = error_card.child(
+                        h_flex().child(
+                            Button::new(SharedString::from(format!("continue-{}", msg.id)))
+                                .small()
+                                .label(t("chat.continue"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.continue_run(cx);
+                                })),
                         ),
-                );
+                    );
+                }
+                body = body.child(error_card);
             }
             if msg.interrupted {
                 body = body.child(
@@ -755,24 +836,35 @@ fn render_read_lines(
     col.into_any_element()
 }
 
-fn render_diff(key: &str, diff: &str, truncated: bool, theme: &Theme) -> AnyElement {
+pub(crate) fn render_diff(
+    key: &str,
+    diff: &str,
+    truncated: bool,
+    max_h: Option<f32>,
+    theme: &Theme,
+) -> AnyElement {
     let mut lines = div()
         .id(SharedString::from(format!("diff-scroll-{key}")))
         .w_full()
-        .max_h(px(300.))
-        .overflow_y_scroll()
+        .when_some(max_h, |el, height| {
+            el.max_h(px(height)).overflow_y_scroll()
+        })
         .py_1()
         .font_family(theme.mono_font_family.clone())
         .text_size(px(11.5))
         .line_height(px(18.));
     for line in diff.lines().take(600) {
+        let raw: &str = line;
         let mut chars = line.chars();
         let marker = chars.next().unwrap_or(' ');
         let rest: String = chars.collect();
         let (kind, content_rest) = match marker {
             '+' => ("+", rest.as_str()),
             '-' => ("-", rest.as_str()),
-            _ => (" ", rest.as_str()),
+            ' ' => (" ", rest.as_str()),
+            // Header and hunk lines (`diff --git`, `index`, `@@`) keep their
+            // first character.
+            _ => ("", raw),
         };
         let trimmed = content_rest.trim_start();
         let (number, content) = match trimmed.split_once(' ') {
@@ -976,6 +1068,185 @@ fn render_thinking(
                     cx,
                 )),
         );
+    }
+    card.into_any_element()
+}
+
+fn run_step_words(going: &RunGoing) -> String {
+    match going {
+        RunGoing::Thinking => t("run.thinking"),
+        RunGoing::Note => t("run.writing"),
+        RunGoing::Tool(name) => tool_title(name, None),
+    }
+}
+
+fn render_run(
+    chat: &mut ChatView,
+    key: &str,
+    steps: &[RunStep<'_>],
+    live: bool,
+    detail: u8,
+    cx: &mut Context<ChatView>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let summary = run_summary(steps);
+    let going = summary.going.clone().filter(|_| live);
+    let running = going.is_some();
+    let toggle_key = format!("run:{key}");
+    let expanded = chat.is_expanded(&toggle_key);
+    let expandable = detail >= 2 && !steps.is_empty();
+    let elapsed = chat.tool_elapsed_label(&format!("run-time:{key}"), running, cx);
+
+    let label = if running {
+        going
+            .as_ref()
+            .map(run_step_words)
+            .unwrap_or_else(|| t("run.working"))
+    } else if summary.steps == 0 && summary.thinking > 0 {
+        t("thinking.reasoning")
+    } else {
+        tf("run.steps", &[("count", summary.steps.to_string())])
+    };
+    let tool_words = summary
+        .tools
+        .iter()
+        .map(|(name, count)| {
+            let title = tool_title(name, None);
+            if *count > 1 {
+                format!("{title} ×{count}")
+            } else {
+                title
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detail_words = match (&going, running) {
+        (Some(RunGoing::Thinking), true) => run_last_thinking(steps)
+            .map(|text| thinking_summary(text, true))
+            .unwrap_or_default(),
+        _ => tool_words,
+    };
+
+    let mut header = h_flex()
+        .id(SharedString::from(format!("run-toggle-{key}")))
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap_1p5()
+        .mx(px(-8.))
+        .px_2()
+        .py_1()
+        .rounded_lg();
+    if expandable {
+        header = header
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.muted.opacity(0.5)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_expanded(toggle_key.clone(), cx);
+            }));
+    }
+    let mark: AnyElement = if running {
+        h_flex()
+            .w(px(14.))
+            .justify_center()
+            .child(Spinner::new().xsmall().color(theme.primary))
+            .into_any_element()
+    } else {
+        h_flex()
+            .w(px(14.))
+            .justify_center()
+            .child(dot(&theme))
+            .into_any_element()
+    };
+    header = header
+        .child(mark)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if running {
+                    theme.primary
+                } else {
+                    theme.foreground.opacity(0.8)
+                })
+                .child(label),
+        );
+    if !detail_words.is_empty() {
+        header = header.child(dot(&theme)).child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .child(detail_words),
+        );
+    } else {
+        header = header.child(div().flex_1());
+    }
+    if summary.failed > 0 && !running {
+        header = header.child(dot(&theme)).child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .text_color(theme.danger)
+                .child(tf("run.failed", &[("count", summary.failed.to_string())])),
+        );
+    }
+    if let Some(elapsed) = elapsed {
+        header = header.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground.opacity(0.8))
+                .child(elapsed),
+        );
+    }
+    if expandable {
+        header = header.child(
+            Icon::new(if expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(12.))
+            .text_color(theme.muted_foreground.opacity(0.6)),
+        );
+    }
+
+    let mut card = v_flex().w_full().child(header);
+    if expanded && expandable {
+        let count = steps.len();
+        let mut list = v_flex().w_full().pl(px(22.)).pb(px(2.)).gap_1();
+        for (index, step) in steps.iter().enumerate() {
+            let subkey = format!("{key}-s{index}");
+            let step_live = live && index + 1 == count;
+            let element = match step {
+                RunStep::Note(text) => div()
+                    .w_full()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(theme.muted_foreground)
+                    .child(markdown_view(
+                        &format!("note-{subkey}"),
+                        text,
+                        theme.muted_foreground,
+                        cx,
+                    ))
+                    .into_any_element(),
+                RunStep::Thinking(text) => render_thinking(chat, &subkey, text, step_live, cx),
+                RunStep::Tool(call) => render_tool_card(chat, &subkey, call, cx),
+                RunStep::Image(image) => {
+                    let Some(element) = render_image(chat, image, 240., &subkey, cx) else {
+                        continue;
+                    };
+                    element
+                }
+            };
+            list = list.child(element);
+        }
+        card = card.child(list);
     }
     card.into_any_element()
 }
@@ -1529,7 +1800,7 @@ fn render_tool_card(
                 if !diff_text.is_empty() {
                     inner = inner
                         .child(path_row(key, &file_path, &theme, cx))
-                        .child(render_diff(key, &diff_text, truncated, &theme));
+                        .child(render_diff(key, &diff_text, truncated, Some(300.), &theme));
                     Some(tool_surface(&theme).child(inner).into_any_element())
                 } else if !file_path.is_empty() || result.is_some() {
                     if !file_path.is_empty() {

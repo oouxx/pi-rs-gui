@@ -311,6 +311,50 @@ pub fn read_tail(path: &Path, max_bytes: u64) -> Option<String> {
     )
 }
 
+/// List one folder of the workspace: folders first, then files by name.
+///
+/// `rel` is relative to `cwd` (empty for the workspace root); anything that
+/// resolves outside `cwd` is refused.
+pub fn list_dir(cwd: &str, rel: &str) -> Result<Vec<Value>, AppError> {
+    let root = Path::new(cwd)
+        .canonicalize()
+        .map_err(|error| AppError::new("io", format!("Cannot open {cwd}: {error}")))?;
+    let dir = if rel.is_empty() {
+        root.clone()
+    } else {
+        root.join(rel)
+            .canonicalize()
+            .map_err(|error| AppError::new("io", format!("Cannot open {rel}: {error}")))?
+    };
+    if !dir.starts_with(&root) {
+        return Err(AppError::new(
+            "file_outside_roots",
+            "Folder is outside the workspace",
+        ));
+    }
+    let read = std::fs::read_dir(&dir)
+        .map_err(|error| AppError::new("io", format!("Cannot read {}: {error}", dir.display())))?;
+    let mut entries: Vec<(bool, String, String)> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".git" {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        let path = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        entries.push((is_dir, name, path));
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(entries
+        .into_iter()
+        .map(|(is_dir, name, path)| json!({ "name": name, "path": path, "isDir": is_dir }))
+        .collect())
+}
+
 /// Read a UTF-8 text file for the in-app skill/prompt preview.
 pub fn read_text_file(path: &str, cwd: &str) -> Result<String, AppError> {
     let raw = Path::new(path);

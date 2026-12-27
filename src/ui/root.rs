@@ -12,11 +12,14 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
 use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::chat_store::{ChatEvent, ChatStore, SessionItem, Toast, ToastVariant};
+use crate::commands::{self, CommandScope};
+use crate::ui::side_panel::SideTab;
 use crate::i18n::t;
 use crate::keybindings;
 use crate::prefs;
@@ -63,6 +66,8 @@ pub struct AppRoot {
     toasts: Vec<ToastEntry>,
     next_toast_id: u64,
     focus_handle: FocusHandle,
+    palette: Entity<CommandState>,
+    palette_open: bool,
     pub notifications_enabled: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -87,6 +92,7 @@ impl AppRoot {
         });
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t("sidebar.search")));
+        let palette = cx.new(|cx| CommandState::new(window, cx));
         let focus_handle = cx.focus_handle();
 
         let mut subscriptions = vec![];
@@ -149,6 +155,8 @@ impl AppRoot {
             toasts: vec![],
             next_toast_id: 1,
             focus_handle: focus_handle.clone(),
+            palette,
+            palette_open: false,
             notifications_enabled: true,
             _subscriptions: subscriptions,
         };
@@ -271,63 +279,220 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
-        let binding = keybindings::binding("newThread");
-        if keybindings::matches(keystroke, cx, &binding) {
-            cx.stop_propagation();
-            self.new_thread(window, cx);
-            return;
-        }
-        let binding = keybindings::binding("focusComposer");
-        if keybindings::matches(keystroke, cx, &binding) {
-            cx.stop_propagation();
-            self.view = AppView::Chat;
-            cx.notify();
-            self.chat_view
-                .update(cx, |view, cx| view.focus_composer(window, cx));
-            return;
-        }
-        let binding = keybindings::binding("openSettings");
-        if keybindings::matches(keystroke, cx, &binding) {
-            cx.stop_propagation();
-            if self.view == AppView::Settings {
-                self.view = AppView::Chat;
-                cx.notify();
-            } else {
-                let tab = self.settings_tab;
-                self.open_settings(tab, cx);
-            }
-            return;
-        }
-        let binding = keybindings::binding("findInChat");
-        if keybindings::matches(keystroke, cx, &binding) {
-            cx.stop_propagation();
-            self.view = AppView::Chat;
-            cx.notify();
-            self.chat_view.update(cx, |view, cx| view.open_find(window, cx));
-            return;
-        }
-        let binding = keybindings::binding("toggleTerminal");
-        if keybindings::matches(keystroke, cx, &binding) {
-            cx.stop_propagation();
-            self.chat_view
-                .update(cx, |view, cx| view.toggle_terminal(window, cx));
-            return;
-        }
-        if self.view == AppView::Chat {
-            let backward = keybindings::binding("cycleModelBackward");
-            if keybindings::matches(keystroke, cx, &backward) {
+        if self.palette_open {
+            if keystroke.key.eq_ignore_ascii_case("escape") {
                 cx.stop_propagation();
-                self.chat_view
-                    .update(cx, |view, cx| view.cycle_model("backward", cx));
+                self.close_palette(window, cx);
                 return;
             }
-            let forward = keybindings::binding("cycleModel");
-            if keybindings::matches(keystroke, cx, &forward) {
+            // Every other press belongs to the palette's own field.
+            return;
+        }
+        for command in commands::bindable() {
+            if command.scope == CommandScope::Chat && self.view != AppView::Chat {
+                continue;
+            }
+            let binding = keybindings::binding(command.id);
+            if keybindings::matches(keystroke, cx, &binding) {
                 cx.stop_propagation();
+                self.run_command(command.id, window, cx);
+                return;
+            }
+        }
+    }
+
+    /// Run one command of the registry (`src/commands.rs`).
+    pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "commandPalette" => self.open_palette(window, cx),
+            "newThread" => self.new_thread(window, cx),
+            "focusComposer" => {
+                self.view = AppView::Chat;
+                cx.notify();
+                self.chat_view
+                    .update(cx, |view, cx| view.focus_composer(window, cx));
+            }
+            "openSettings" => {
+                if self.view == AppView::Settings {
+                    self.view = AppView::Chat;
+                    cx.notify();
+                } else {
+                    let tab = self.settings_tab;
+                    self.open_settings(tab, cx);
+                }
+            }
+            "findInChat" => {
+                self.view = AppView::Chat;
+                cx.notify();
+                self.chat_view.update(cx, |view, cx| view.open_find(window, cx));
+            }
+            "toggleTerminal" => {
+                self.view = AppView::Chat;
+                cx.notify();
+                self.chat_view
+                    .update(cx, |view, cx| view.toggle_terminal(window, cx));
+            }
+            "cycleModel" => {
                 self.chat_view
                     .update(cx, |view, cx| view.cycle_model("forward", cx));
             }
+            "cycleModelBackward" => {
+                self.chat_view
+                    .update(cx, |view, cx| view.cycle_model("backward", cx));
+            }
+            "toggleSidePanel" => {
+                self.view = AppView::Chat;
+                cx.notify();
+                self.chat_view
+                    .update(cx, |view, cx| view.toggle_side_panel(cx));
+            }
+            "showFiles" => self.show_side_tab(SideTab::Files, cx),
+            "showChanges" => self.show_side_tab(SideTab::Changes, cx),
+            "showSubagents" => self.show_side_tab(SideTab::Subagents, cx),
+            "stopRun" => {
+                self.chat.update(cx, |chat, cx| chat.stop(cx));
+            }
+            "compactSession" => {
+                self.chat_view
+                    .update(cx, |view, cx| view.compact_session(cx));
+            }
+            "newTerminal" => {
+                self.view = AppView::Chat;
+                cx.notify();
+                self.chat_view
+                    .update(cx, |view, cx| view.new_terminal(window, cx));
+            }
+            "openSkills" => {
+                self.view = AppView::Skills;
+                cx.notify();
+            }
+            _ => {}
         }
+    }
+
+    fn show_side_tab(&mut self, tab: SideTab, cx: &mut Context<Self>) {
+        self.view = AppView::Chat;
+        self.chat_view
+            .update(cx, |view, cx| view.open_side_tab(tab, cx));
+        cx.notify();
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = true;
+        self.palette.update(cx, |state, cx| {
+            state.set_query("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn render_palette(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let scope = if self.view == AppView::Chat {
+            CommandScope::Chat
+        } else {
+            CommandScope::Global
+        };
+        let commands = commands::in_scope(scope);
+        let ids: Vec<&'static str> = commands.iter().map(|command| command.id).collect();
+        let items: Vec<CommandItem> = commands
+            .iter()
+            .map(|command| {
+                let label = commands::label(command);
+                let binding = keybindings::binding(command.id);
+                let hint = if binding.is_empty() {
+                    String::new()
+                } else {
+                    keybindings::format_binding(&binding).join(" ")
+                };
+                let icon = command.icon;
+                let text = label.clone();
+                let color = theme.muted_foreground;
+                CommandItem::new()
+                    .label(label)
+                    .icon(icon)
+                    .keywords(commands::keywords(command))
+                    .child(move |_window, _cx| {
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(icon).size(px(14.)).text_color(color))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(text.clone()),
+                            )
+                            .when(!hint.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.))
+                                        .text_color(color)
+                                        .child(hint.clone()),
+                                )
+                            })
+                    })
+            })
+            .collect();
+        let root = cx.entity().downgrade();
+        let palette = div().w(px(560.)).child(
+            Command::new(&self.palette)
+                .items(items)
+                .placeholder(t("commands.paletteHint"))
+                .max_h(px(420.))
+                .on_confirm(move |path, window, cx| {
+                    let Some(id) = ids.get(path.row).copied() else {
+                        return;
+                    };
+                    let _ = root.update(cx, |this, cx| {
+                        this.close_palette(window, cx);
+                        this.run_command(id, window, cx);
+                    });
+                })
+                .on_cancel({
+                    let root = cx.entity().downgrade();
+                    move |window, cx| {
+                        let _ = root.update(cx, |this, cx| this.close_palette(window, cx));
+                    }
+                }),
+        );
+        div()
+            .id("command-palette")
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(96.))
+            .bg(theme.overlay)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_palette(window, cx);
+            }))
+            .child(
+                div()
+                    .id("command-palette-sheet")
+                    .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                    }))
+                    .child(palette),
+            )
+            .into_any_element()
     }
 
     // ── Sidebar ──
@@ -525,6 +690,7 @@ impl AppRoot {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
+                    let timestamp = hit.get("timestamp").and_then(Value::as_i64);
                     let is_current = active_id.as_deref() == Some(session_id.as_str());
                     hits_scroll = hits_scroll.child(
                         v_flex()
@@ -538,8 +704,14 @@ impl AppRoot {
                             .hover(|style| style.bg(theme.secondary))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.view = AppView::Chat;
+                                let message_id = timestamp.map(|ts| format!("msg-{ts}"));
                                 this.chat
                                     .update(cx, |chat, cx| chat.select_session(session_id.clone(), cx));
+                                if let Some(message_id) = message_id {
+                                    this.chat_view.update(cx, |view, cx| {
+                                        view.jump_to_message(session_id.clone(), message_id, cx);
+                                    });
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -1083,7 +1255,7 @@ impl AppRoot {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(active, |el| {
+                    .when(active || session.unread, |el| {
                         el.child(
                             div()
                                 .size(px(6.))
@@ -1296,6 +1468,7 @@ impl Render for AppRoot {
                     .child(div().flex_1().min_w_0().h_full().child(content)),
             )
             .when_some(project_catcher, |el, catcher| el.child(catcher))
+            .when(self.palette_open, |el| el.child(self.render_palette(cx)))
             .child(self.render_toasts(cx))
     }
 }

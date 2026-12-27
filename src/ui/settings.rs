@@ -1144,8 +1144,31 @@ impl SettingsView {
             .into_any_element(),
             &theme,
         );
+        let detail_pref = crate::prefs::transcript_detail().to_string();
+        let detail_row = row(
+            t("settings.transcriptDetail"),
+            Some(t("settings.transcriptDetailHint")),
+            segmented(
+                "transcript-detail",
+                &[
+                    ("1", t("detail.compact")),
+                    ("2", t("detail.standard")),
+                    ("3", t("detail.detailed")),
+                    ("4", t("detail.full")),
+                ],
+                &detail_pref,
+                &theme,
+                cx.listener(|_this, value: &String, _, cx| {
+                    let level = value.parse::<u8>().unwrap_or(2);
+                    crate::prefs::set_transcript_detail(level);
+                    cx.refresh_windows();
+                }),
+            )
+            .into_any_element(),
+            &theme,
+        );
         let mut appearance = v_flex().child(section(t("settings.appearance"), &theme));
-        appearance = appearance.child(theme_row).child(lang_row);
+        appearance = appearance.child(theme_row).child(lang_row).child(detail_row);
 
         // Behavior
         let bool_setting = |key: &str| json_bool(&settings, key);
@@ -2047,7 +2070,7 @@ impl SettingsView {
             root = root.child(div().text_xs().text_color(theme.danger).child(conflict));
         }
         let mut list = v_flex().w_full();
-        for definition in keybindings::DEFINITIONS {
+        for definition in keybindings::definitions() {
             let binding = keybindings::binding(definition.id);
             let keys = keybindings::format_binding(&binding);
             let recording = self.recording.as_deref() == Some(definition.id);

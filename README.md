@@ -20,6 +20,17 @@ A native GPUI desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) — the Ru
   stop button, **send while a turn is running** (Enter = steer,
   Alt+Enter = follow-up), queued-message chips, context-usage indicator,
   per-session thinking level, in-chat search (Cmd/Ctrl+F), draft persistence
+- **Transcript detail** — each agent run folds into one line (steps, tool
+  counts, failures, elapsed) that expands to the full steps; four detail levels
+  (compact / standard / detailed / full) in Settings → Appearance
+- **Side panel** — per-session tabs beside the chat: **Files** (workspace
+  browser with text preview), **Changes** (`git status` + diff, with a button
+  that hands a file's changes to the agent) and **Subagents** (every subagent
+  run of the transcript); panel width, open state and tab are remembered per
+  session
+- **Continue after a failure** — an error bubble offers Continue (pi-rs
+  `continue_run`) and unread sessions are marked in the sidebar; a search hit
+  jumps straight to its message
 - **Tool cards** — rich rendering for built-in tools: `bash` command block
   with copy, `read` previews, `grep` matches, `find`/`ls` lists, inline
   `edit`/`write` diffs with add/delete stats, `web_search` / `web_fetch`
@@ -57,9 +68,12 @@ A native GPUI desktop GUI for [pi-rs](https://github.com/oouxx/pi-rs) — the Ru
 - **Appearance & i18n** — system / light / dark themes; English and 简体中文
   with system-language detection
 - **Notifications** — OS notification when a background session finishes
-- **Global shortcuts** — Cmd/Ctrl+N new thread, Cmd/Ctrl+K focus composer,
-  Cmd/Ctrl+P cycle scoped models, Cmd/Ctrl+, settings, Cmd/Ctrl+F find in
-  chat, Cmd/Ctrl+J toggle terminal
+- **Commands & shortcuts** — one command registry (`src/commands.rs`) behind a
+  Cmd/Ctrl+K command palette (searchable, scoped to the view) and the keybindings
+  editor: Cmd/Ctrl+N new thread, Cmd/Ctrl+Shift+K focus composer, Cmd/Ctrl+P
+  cycle scoped models, Cmd/Ctrl+, settings, Cmd/Ctrl+F find in chat,
+  Cmd/Ctrl+J toggle terminal, plus unbound commands for the side panel's tabs,
+  stop run, compact, new terminal and skills
 - **Auto-update** — Settings → About checks the release manifest, verifies
   SHA-256 checksums before installing, shows download progress and restarts
   into the new version (macOS app bundle, Linux portable archive, Windows

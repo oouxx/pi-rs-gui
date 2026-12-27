@@ -3,6 +3,7 @@ extern crate gpui_kit as gpui;
 mod backend;
 mod chat_model;
 mod chat_store;
+mod commands;
 mod i18n;
 mod i18n_table;
 mod keybindings;
