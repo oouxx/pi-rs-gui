@@ -4,6 +4,11 @@
 use crate::i18n::Lang;
 
 pub const EN: &[(&str, &str)] = &[
+    ("approval.allow", "Allow"),
+    ("approval.always", "Always allow"),
+    ("approval.deny", "Deny"),
+    ("approval.failed", "Could not send the answer"),
+    ("approval.title", "Needs your approval: {tool}"),
     ("chat.changeCwdHint", "The folder can only change before the first message."),
     ("chat.changeWorkspace", "Change workspace…"),
     ("chat.chooseFolder", "Choose folder…"),
@@ -418,6 +423,12 @@ pub const EN: &[(&str, &str)] = &[
     ("settings.storage", "Storage"),
     ("settings.system", "System"),
     ("settings.title", "Settings"),
+    ("settings.toolAllowed", "Always allowed"),
+    ("settings.toolAllowedEmpty", "Nothing remembered yet. \"Always allow\" adds a rule here."),
+    ("settings.toolApproval", "Tool approval"),
+    ("settings.toolApprovalAsk", "Ask before running a tool"),
+    ("settings.toolApprovalHint", "Applies to {tools}; other tools run as before"),
+    ("settings.toolForget", "Forget"),
     ("settings.transcriptDetail", "Transcript detail"),
     ("settings.transcriptDetailHint", "How much of each run the transcript shows"),
     ("settings.transport", "Provider transport"),
@@ -543,6 +554,11 @@ pub const EN: &[(&str, &str)] = &[
 ];
 
 pub const ZH: &[(&str, &str)] = &[
+    ("approval.allow", "允许"),
+    ("approval.always", "总是允许"),
+    ("approval.deny", "拒绝"),
+    ("approval.failed", "没能提交这次确认"),
+    ("approval.title", "需要你确认：{tool}"),
     ("chat.changeCwdHint", "目录只能在发送第一条消息前切换。"),
     ("chat.changeWorkspace", "切换工作区…"),
     ("chat.chooseFolder", "选择文件夹…"),
@@ -957,6 +973,12 @@ pub const ZH: &[(&str, &str)] = &[
     ("settings.storage", "存储"),
     ("settings.system", "跟随系统"),
     ("settings.title", "设置"),
+    ("settings.toolAllowed", "总是允许的规则"),
+    ("settings.toolAllowedEmpty", "还没有记住的规则；点“总是允许”会加一条。"),
+    ("settings.toolApproval", "工具审批"),
+    ("settings.toolApprovalAsk", "执行工具前先询问"),
+    ("settings.toolApprovalHint", "对 {tools} 生效；其它工具照旧"),
+    ("settings.toolForget", "移除"),
     ("settings.transcriptDetail", "会话显示详略"),
     ("settings.transcriptDetailHint", "每条回复及其工作过程的显示详略"),
     ("settings.transport", "提供商传输"),

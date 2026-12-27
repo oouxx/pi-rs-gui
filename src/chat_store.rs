@@ -103,6 +103,7 @@ pub struct ChatStore {
     pub messages: Vec<DisplayMessage>,
     pub streaming: bool,
     pub queued: Vec<QueuedMessage>,
+    pub approvals: Vec<crate::state::tool_policy::PendingApproval>,
     pub retrying: Option<RetryState>,
     pub loading: bool,
     step_offset: usize,
@@ -149,6 +150,7 @@ impl ChatStore {
             messages: vec![],
             streaming: false,
             queued: vec![],
+            approvals: vec![],
             retrying: None,
             loading: true,
             step_offset: 0,
@@ -499,6 +501,29 @@ impl ChatStore {
         .detach();
     }
 
+    /// Answer a parked tool call: allow it, remember the answer, or decline.
+    pub fn answer_approval(&mut self, id: String, decision: &str, cx: &mut Context<Self>) {
+        let decision = decision.to_string();
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::answer_approval(id.clone(), decision).await })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.toast(
+                        ToastVariant::Error,
+                        t("approval.failed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Continue the context after a failed run without typing a new message.
     pub fn continue_run(&mut self, cx: &mut Context<Self>) {
         if self.streaming {
@@ -797,6 +822,19 @@ impl ChatStore {
                 cx.emit(ChatEvent::TerminalOutput { session_id, data });
             }
             UiEvent::ConfigChanged(file) => cx.emit(ChatEvent::ConfigChanged(file)),
+            UiEvent::Approval(value) => {
+                if let Some(approval) = crate::state::tool_policy::PendingApproval::from_json(&value) {
+                    self.approvals.retain(|pending| pending.id != approval.id);
+                    self.approvals.push(approval);
+                    cx.notify();
+                }
+            }
+            UiEvent::ApprovalResolved(id) => {
+                if self.approvals.iter().any(|pending| pending.id == id) {
+                    self.approvals.retain(|pending| pending.id != id);
+                    cx.notify();
+                }
+            }
         }
     }
 

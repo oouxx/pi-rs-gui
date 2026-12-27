@@ -180,6 +180,15 @@ impl Store {
                         .unwrap_or_default()
                     };
 
+                    // The approval gate rides beside the built-in extensions:
+                    // a gated tool call parks here until a person answers.
+                    let mut extension_registry = extension_registry;
+                    super::tool_policy::register_gate(
+                        &mut extension_registry,
+                        &store,
+                        Arc::clone(&sid_holder),
+                    );
+
                     let (session, services, result) =
                         create_agent_session_from_services(CreateAgentSessionFromServicesOptions {
                             services,

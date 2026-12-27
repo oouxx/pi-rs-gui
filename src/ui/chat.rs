@@ -308,6 +308,108 @@ impl ChatView {
         .detach();
     }
 
+    /// Tool calls of the active session parked on a person's answer.
+    fn pending_approvals(&self, cx: &Context<Self>) -> Vec<crate::state::tool_policy::PendingApproval> {
+        let chat = self.chat.read(cx);
+        let active = chat.active_session_id.as_deref();
+        chat.approvals
+            .iter()
+            .filter(|approval| Some(approval.session.as_str()) == active)
+            .cloned()
+            .collect()
+    }
+
+    fn render_approval_bar(
+        &mut self,
+        pending: &[crate::state::tool_policy::PendingApproval],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(approval) = pending.first().cloned() else {
+            return div().into_any_element();
+        };
+        let id_allow = approval.id.clone();
+        let id_always = approval.id.clone();
+        let id_deny = approval.id.clone();
+        let others = pending.len().saturating_sub(1);
+        h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .px_6()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.warning.opacity(0.35))
+            .bg(theme.warning.opacity(0.08))
+            .child(
+                Icon::new(IconName::ShieldCheck)
+                    .size(px(15.))
+                    .text_color(theme.warning),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(tf("approval.title", &[("tool", approval.tool.clone())])),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(approval.subject.clone()),
+            )
+            .when(others > 0, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("+{others}")),
+                )
+            })
+            .child(
+                Button::new("approval-allow")
+                    .primary()
+                    .xsmall()
+                    .label(t("approval.allow"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.chat.update(cx, |chat, cx| {
+                            chat.answer_approval(id_allow.clone(), "allow", cx)
+                        });
+                    })),
+            )
+            .child(
+                Button::new("approval-always")
+                    .outline()
+                    .xsmall()
+                    .label(t("approval.always"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.chat.update(cx, |chat, cx| {
+                            chat.answer_approval(id_always.clone(), "always", cx)
+                        });
+                    })),
+            )
+            .child(
+                Button::new("approval-deny")
+                    .ghost()
+                    .xsmall()
+                    .label(t("approval.deny"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.chat.update(cx, |chat, cx| {
+                            chat.answer_approval(id_deny.clone(), "deny", cx)
+                        });
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// Open the side panel on one tab (a command's handler).
     pub fn open_side_tab(&mut self, tab: SideTab, cx: &mut Context<Self>) {
         self.side_panel_open = true;
@@ -1993,6 +2095,7 @@ impl Render for ChatView {
         };
         let terminal_open = self.terminal_open;
         let side_panel_open = self.side_panel_open;
+        let pending = self.pending_approvals(cx);
         let timeline_panel = v_flex().size_full().min_h_0().child(timeline);
         let resizable_state = self.resizable_state.clone();
         let side_state = self.side_state.clone();
@@ -2033,6 +2136,9 @@ impl Render for ChatView {
             )
             .child(overlays)
             .when(self.find.open, |el| el.children(find_bar))
+            .when(!pending.is_empty(), |el| {
+                el.child(self.render_approval_bar(&pending, cx))
+            })
             .child(self.composer.clone())
     }
 }

@@ -593,6 +593,14 @@ pub async fn reload_settings(store: &Arc<Store>) -> Result<(), AppError> {
     Ok(())
 }
 
+// ── Tool approval ──
+
+pub async fn answer_approval(id: String, decision: String) -> Result<bool, AppError> {
+    let decision = crate::state::tool_policy::Decision::from_str(&decision)
+        .ok_or_else(|| AppError::new("approval", format!("unknown decision {decision}")))?;
+    Ok(crate::state::tool_policy::answer(&id, decision).is_some())
+}
+
 // ── Per-workspace tool switches ──
 
 pub async fn list_session_tools(

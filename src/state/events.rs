@@ -17,6 +17,10 @@ pub enum UiEvent {
     Terminal { session_id: String, data: String },
     /// A config file was changed by someone else (a dotfile, another tool).
     ConfigChanged(String),
+    /// A tool call is parked until a person answers it.
+    Approval(serde_json::Value),
+    /// That question is gone: answered, stopped, or no longer waited on.
+    ApprovalResolved(String),
 }
 
 /// Sender side of the UI event channel, shared by every backend task.
@@ -37,6 +41,14 @@ impl EventBus {
 
     pub fn emit_agent(&self, event: FrontendEvent) {
         let _ = self.tx.send(UiEvent::Agent(event));
+    }
+
+    pub fn emit_approval(&self, approval: &serde_json::Value) {
+        let _ = self.tx.send(UiEvent::Approval(approval.clone()));
+    }
+
+    pub fn emit_approval_resolved(&self, id: &str) {
+        let _ = self.tx.send(UiEvent::ApprovalResolved(id.to_string()));
     }
 
     pub fn emit_config(&self, file: &str) {

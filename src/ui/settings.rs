@@ -1893,8 +1893,84 @@ impl SettingsView {
             }
             root = root.child(card);
         }
+        root = root.child(self.render_approval_settings(&theme, cx));
         root = root.child(self.render_workspace_tools(&theme, cx));
         root.into_any_element()
+    }
+
+    /// Ask before a gated tool runs: the switch and the answers remembered by
+    /// "always allow".
+    fn render_approval_settings(
+        &mut self,
+        theme: &gpui_kit::component::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let policy = crate::state::tool_policy::policy();
+        let mut section_col = v_flex().w_full().gap_1();
+        section_col = section_col.child(section(t("settings.toolApproval"), theme));
+        section_col = section_col.child(toggle_row(
+            "tool-approval-ask".into(),
+            t("settings.toolApprovalAsk"),
+            Some(tf(
+                "settings.toolApprovalHint",
+                &[("tools", policy.gated.join(" / "))],
+            )),
+            policy.ask,
+            cx.listener(|_this, checked: &bool, _, cx| {
+                crate::state::tool_policy::set_ask(*checked);
+                cx.notify();
+            }),
+            theme,
+        ));
+        if policy.allowed.is_empty() {
+            section_col = section_col.child(
+                div()
+                    .py_2()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings.toolAllowedEmpty")),
+            );
+        } else {
+            section_col = section_col.child(
+                div()
+                    .pt_1()
+                    .text_size(px(11.5))
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings.toolAllowed")),
+            );
+            for entry in policy.allowed.clone() {
+                let forget_id = entry.clone();
+                section_col = section_col.child(
+                    h_flex()
+                        .w_full()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.5))
+                                .child(entry.clone()),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("tool-allowed-forget-{entry}")))
+                                .ghost()
+                                .xsmall()
+                                .label(t("settings.toolForget"))
+                                .on_click(cx.listener(move |_this, _: &ClickEvent, _, cx| {
+                                    crate::state::tool_policy::forget_allowed(&forget_id);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+        section_col.into_any_element()
     }
 
     /// Tools the workspace's sessions run with: a switch per tool, remembered
