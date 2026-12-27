@@ -115,6 +115,38 @@ pub fn read_transcript_from_file(
     }
 }
 
+/// The raw `details` of one tool result in a session file.
+///
+/// A subagent's nested conversation lives there (`details.results[].messages`);
+/// the live transcript carries only the shrunk version, so a reader that wants
+/// the whole thing comes here.
+pub fn tool_result_details(
+    session_file: &str,
+    tool_call_id: &str,
+) -> Result<serde_json::Value, String> {
+    let text = std::fs::read_to_string(session_file)
+        .map_err(|error| format!("cannot read {session_file}: {error}"))?;
+    for line in text.lines() {
+        if !line.contains(tool_call_id) {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(message) = entry.get("message") else {
+            continue;
+        };
+        if message.get("role").and_then(|role| role.as_str()) != Some("toolResult") {
+            continue;
+        }
+        if message.get("toolCallId").and_then(|id| id.as_str()) != Some(tool_call_id) {
+            continue;
+        }
+        return Ok(message.get("details").cloned().unwrap_or(serde_json::Value::Null));
+    }
+    Err(format!("no tool result for {tool_call_id}"))
+}
+
 /// Select a session by ID.
 pub fn select_session_by_id(state: &mut DesktopState, session_id: &str) {
     state.selected_session_id = session_id.to_string();

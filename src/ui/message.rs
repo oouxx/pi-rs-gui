@@ -490,7 +490,7 @@ fn render_attachments(attachments: &[Attachment], theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn markdown_view(key: &str, text: &str, color: Hsla, _cx: &mut Context<ChatView>) -> AnyElement {
+fn markdown_view(key: &str, text: &str, color: Hsla, _cx: &mut gpui::App) -> AnyElement {
     div()
         .w_full()
         .text_color(color)
@@ -527,7 +527,7 @@ fn markdown_view(key: &str, text: &str, color: Hsla, _cx: &mut Context<ChatView>
         .into_any_element()
 }
 
-pub fn render_markdown(key: &str, text: &str, cx: &mut Context<ChatView>) -> AnyElement {
+pub fn render_markdown(key: &str, text: &str, cx: &mut gpui::App) -> AnyElement {
     let color = cx.theme().foreground;
     markdown_view(key, text, color, cx)
 }

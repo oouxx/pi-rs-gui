@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, ClickEvent, Context, Entity, EventEmitter,
+    div, img, px, AnyElement, ClickEvent, Context, Entity, EventEmitter,
     InteractiveElement as _,
     IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use serde_json::Value;
@@ -78,8 +79,23 @@ struct TextView {
     error: Option<String>,
 }
 
+fn is_markdown(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
+fn is_image(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 #[derive(Clone, Default)]
 struct SubagentRun {
+    /// The subagent tool call this run belongs to, and which of its results.
+    call_id: String,
+    result: usize,
     agent: String,
     task: String,
     output: String,
@@ -103,6 +119,9 @@ pub struct SidePanel {
     diff_open: Option<TextView>,
     subagents: Vec<SubagentRun>,
     subagent_open: Option<usize>,
+    /// `call id#result` → that run's nested messages, once asked for.
+    subagent_messages: Option<(String, Vec<Value>)>,
+    subagent_loading: Option<String>,
     last_messages: usize,
     last_streaming: bool,
     scroll: ScrollHandle,
@@ -132,6 +151,8 @@ impl SidePanel {
             diff_open: None,
             subagents: vec![],
             subagent_open: None,
+            subagent_messages: None,
+            subagent_loading: None,
             last_messages: 0,
             last_streaming: false,
             scroll: ScrollHandle::new(),
@@ -250,6 +271,16 @@ impl SidePanel {
         let gen = self.gen;
         self.loading = true;
         self.error = None;
+        if is_image(&path) {
+            self.loading = false;
+            self.file_open = Some(TextView {
+                path,
+                text: None,
+                error: None,
+            });
+            cx.notify();
+            return;
+        }
         let backend = self.backend.clone();
         let shown = path.clone();
         cx.spawn(async move |this, cx| {
@@ -363,7 +394,8 @@ impl SidePanel {
                 let Some(details) = call.details.clone() else {
                     continue;
                 };
-                runs.extend(subagent_runs(&details));
+                let call_id = call.id.clone().unwrap_or_default();
+                runs.extend(subagent_runs(&call_id, &details));
             }
         }
         if let Some(open) = self.subagent_open {
@@ -372,6 +404,41 @@ impl SidePanel {
             }
         }
         self.subagents = runs;
+    }
+
+    /// Read a subagent run's own conversation out of the session file.
+    fn load_subagent_messages(&mut self, call_id: String, index: usize, cx: &mut Context<Self>) {
+        let key = format!("{call_id}#{index}");
+        self.subagent_loading = Some(key.clone());
+        cx.notify();
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::subagent_details(&store, call_id).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.subagent_loading = None;
+                match result {
+                    Ok(details) => {
+                        let messages = details
+                            .get("results")
+                            .and_then(Value::as_array)
+                            .and_then(|results| results.get(index))
+                            .and_then(|result| result.get("messages"))
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        this.subagent_messages = Some((key, messages));
+                    }
+                    Err(error) => {
+                        this.error = Some(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ── Render ──
@@ -605,6 +672,42 @@ impl SidePanel {
                             .child(text),
                     );
                 }
+                let key = format!("{}#{}", run.call_id, run.result);
+                let loaded = self
+                    .subagent_messages
+                    .as_ref()
+                    .filter(|(loaded, _)| *loaded == key);
+                match loaded {
+                    Some((_, messages)) => {
+                        card = card.child(render_subagent_messages(messages, theme));
+                    }
+                    None if !run.call_id.is_empty() => {
+                        let call_id = run.call_id.clone();
+                        let index = run.result;
+                        let loading = self.subagent_loading.as_deref() == Some(key.as_str());
+                        card = card.child(
+                            h_flex().pl(px(22.)).pt(px(2.)).child(
+                                Button::new(SharedString::from(format!("subagent-full-{key}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .disabled(loading)
+                                    .label(if loading {
+                                        t("side.loading")
+                                    } else {
+                                        t("side.subagentConversation")
+                                    })
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.load_subagent_messages(
+                                            call_id.clone(),
+                                            index,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                        );
+                    }
+                    None => {}
+                }
             }
             body = body.child(card);
         }
@@ -612,14 +715,58 @@ impl SidePanel {
     }
 }
 
+/// A subagent's own conversation: one line per message, text only.
+fn render_subagent_messages(messages: &[Value], theme: &Theme) -> AnyElement {
+    let mut list = v_flex().w_full().pl(px(22.)).pt(px(2.)).gap_1();
+    for message in messages.iter().take(200) {
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        let text = match message.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let (label, color) = match role {
+            "user" => (t("side.subagentYou"), theme.muted_foreground),
+            "assistant" => (t("side.subagentAgent"), theme.foreground),
+            "toolResult" => (t("side.subagentTool"), theme.muted_foreground),
+            other => (other.to_string(), theme.muted_foreground),
+        };
+        list = list.child(
+            v_flex().w_full().gap_0p5().child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(color.opacity(0.7))
+                    .child(label),
+            ).child(
+                div()
+                    .w_full()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(color)
+                    .child(crate::ui::ellipsize(text, 2000)),
+            ),
+        );
+    }
+    list.into_any_element()
+}
+
 /// `details.results[]` of a subagent tool call → one run per subagent.
-fn subagent_runs(details: &Value) -> Vec<SubagentRun> {
+fn subagent_runs(call_id: &str, details: &Value) -> Vec<SubagentRun> {
     let Some(results) = details.get("results").and_then(Value::as_array) else {
         return vec![];
     };
     results
         .iter()
-        .filter_map(|result| {
+        .enumerate()
+        .filter_map(|(result_index, result)| {
             let record = result.as_object()?;
             let stop = record
                 .get("stopReason")
@@ -637,6 +784,8 @@ fn subagent_runs(details: &Value) -> Vec<SubagentRun> {
             let failed =
                 exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted";
             Some(SubagentRun {
+                call_id: call_id.to_string(),
+                result: result_index,
                 agent: record
                     .get("agent")
                     .and_then(Value::as_str)
@@ -851,23 +1000,48 @@ impl SidePanel {
                 .truncate()
                 .text_size(px(11.))
                 .text_color(theme.muted_foreground)
-                .child(view.path),
+                .child(view.path.clone()),
         );
         root = root.child(head);
         if let Some(error) = view.error {
             root = root.child(div().text_xs().text_color(theme.danger).child(error));
+        } else if is_image(&view.path) {
+            if let Some(source) = self.image_source(&view.path) {
+                root = root.child(
+                    img(source)
+                        .w_full()
+                        .max_h(px(520.))
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border),
+                );
+            }
         } else if let Some(text) = view.text {
-            root = root.child(
-                div()
-                    .w_full()
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .font_family(theme.mono_font_family.clone())
-                    .whitespace_normal()
-                    .child(text),
-            );
+            if is_markdown(&view.path) {
+                root = root.child(crate::ui::message::render_markdown(
+                    &format!("side-md-{}", view.path),
+                    &text,
+                    cx,
+                ));
+            } else {
+                root = root.child(
+                    div()
+                        .w_full()
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .font_family(theme.mono_font_family.clone())
+                        .whitespace_normal()
+                        .child(text),
+                );
+            }
         }
         root.into_any_element()
+    }
+
+    /// An image of the workspace as a path the element can load.
+    fn image_source(&self, rel: &str) -> Option<gpui::ImageSource> {
+        let cwd = self.cwd.as_deref()?;
+        Some(gpui::ImageSource::from(std::path::PathBuf::from(cwd).join(rel)))
     }
 
     fn render_diff_view(&mut self, view: TextView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

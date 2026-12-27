@@ -1292,6 +1292,12 @@ impl AppRoot {
             session.title.clone()
         };
         let running = session.status == "running";
+        let waiting_approval = self
+            .chat
+            .read(cx)
+            .approvals
+            .iter()
+            .any(|approval| approval.session == session.id);
         let time_label = relative_time(&session.updated_at);
         let group = SharedString::from(format!("session-row-{}", session.id));
         let meta_visible = running || !time_label.is_empty();
@@ -1324,7 +1330,14 @@ impl AppRoot {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(active || session.unread, |el| {
+                    .when(waiting_approval, |el| {
+                        el.child(
+                            Icon::new(IconName::ShieldCheck)
+                                .size(px(12.))
+                                .text_color(theme.warning),
+                        )
+                    })
+                    .when(waiting_approval == false && (active || session.unread), |el| {
                         el.child(
                             div()
                                 .size(px(6.))

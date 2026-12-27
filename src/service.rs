@@ -472,7 +472,7 @@ pub async fn file_completions(
 
 pub async fn list_dir(cwd: Option<String>, rel: String) -> Result<Vec<serde_json::Value>, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::files::list_dir(&cwd, &rel)
+    blocking(move || crate::state::files::list_dir(&cwd, &rel)).await
 }
 
 pub async fn read_workspace_file(
@@ -480,12 +480,12 @@ pub async fn read_workspace_file(
     path: String,
 ) -> Result<String, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::files::read_text_file(&path, &cwd)
+    blocking(move || crate::state::files::read_text_file(&path, &cwd)).await
 }
 
 pub async fn git_status(cwd: Option<String>) -> Result<Vec<serde_json::Value>, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::git::status(&cwd)
+    blocking(move || crate::state::git::status(&cwd)).await
 }
 
 pub async fn git_diff(
@@ -494,7 +494,19 @@ pub async fn git_diff(
     untracked: bool,
 ) -> Result<String, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::git::diff(&cwd, &path, untracked)
+    blocking(move || crate::state::git::diff(&cwd, &path, untracked)).await
+}
+
+/// Run a blocking filesystem or git call off the async workers: a big
+/// repository's `git status` must not stall a runtime thread.
+async fn blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|error| AppError::new("blocking", error.to_string()))?
 }
 
 // ── Terminal ──
@@ -613,6 +625,31 @@ pub async fn reset_context(store: &Arc<Store>, note: Option<String>) -> Result<(
 
 pub async fn withdraw_queued(store: &Arc<Store>, id: String) -> Result<bool, AppError> {
     store.withdraw_queued(id).await.map_err(AppError::from)
+}
+
+// ── Subagent conversations ──
+
+/// The full nested messages of one subagent run, read from the session file.
+pub async fn subagent_details(
+    store: &Arc<Store>,
+    tool_call_id: String,
+) -> Result<serde_json::Value, AppError> {
+    let file = {
+        let state = store.state.lock().await;
+        let sid = state.selected_session_id.clone();
+        state
+            .sessions
+            .iter()
+            .find(|session| session.id == sid)
+            .and_then(|session| session.session_file.clone())
+            .filter(|file| !file.is_empty())
+            .ok_or_else(|| AppError::not_found("this session has no file yet"))?
+    };
+    blocking(move || {
+        crate::state::session::tool_result_details(&file, &tool_call_id)
+            .map_err(|error| AppError::new("subagent", error))
+    })
+    .await
 }
 
 // ── Tool approval ──

@@ -930,8 +930,19 @@ impl ChatStore {
             UiEvent::ConfigChanged(file) => cx.emit(ChatEvent::ConfigChanged(file)),
             UiEvent::Approval(value) => {
                 if let Some(approval) = crate::state::tool_policy::PendingApproval::from_json(&value) {
+                    let background = self.active_session_id.as_deref() != Some(approval.session.as_str());
                     self.approvals.retain(|pending| pending.id != approval.id);
-                    self.approvals.push(approval);
+                    self.approvals.push(approval.clone());
+                    if background {
+                        // Another session is parked on this: say so, or nobody
+                        // will look at it.
+                        self.toast(
+                            ToastVariant::Default,
+                            tf("approval.background", &[("tool", approval.tool.clone())]),
+                            Some(approval.subject.clone()),
+                            cx,
+                        );
+                    }
                     cx.notify();
                 }
             }
