@@ -11,7 +11,7 @@ use pi_agent_core::types::AgentMessage;
 use serde_json::json;
 
 use super::actor::SessionCommand;
-use super::cwd::{decide_cwd_action, CwdAction};
+use super::cwd::{decide_cwd_action, resolve_session_cwd, CwdAction};
 use super::logging::write_line;
 use super::session;
 use super::transcript::build_display_transcript;
@@ -126,6 +126,44 @@ impl Store {
         })
         .await??;
         Ok(self.state.lock().await.clone())
+    }
+
+    /// The selected session's tools, each with whether it is active.
+    pub async fn session_tools(self: &Arc<Self>) -> Result<Vec<serde_json::Value>, String> {
+        let sid = self.state.lock().await.selected_session_id.clone();
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::GetTools { reply })
+            .await
+    }
+
+    /// Run the selected session with exactly these tools and remember that for
+    /// the folder it works in.
+    pub async fn set_workspace_tools(self: &Arc<Self>, enabled: Vec<String>) -> Result<(), String> {
+        let (sid, cwd) = {
+            let state = self.state.lock().await;
+            let sid = state.selected_session_id.clone();
+            let cwd = state
+                .sessions
+                .iter()
+                .find(|session| session.id == sid)
+                .map(|session| resolve_session_cwd(session.cwd.as_deref()))
+                .unwrap_or_else(|| resolve_session_cwd(None));
+            (sid, cwd)
+        };
+        if sid.is_empty() {
+            return Err("No session".to_string());
+        }
+        self.ensure_actor(&sid).await?;
+        self.send_cmd(&sid, |reply| SessionCommand::SetTools {
+            enabled: enabled.clone(),
+            reply,
+        })
+        .await??;
+        super::workspace_tools::set_enabled_tools(&cwd, Some(enabled));
+        Ok(())
     }
 
     /// Continue the selected session's context after a failed run: pi-rs

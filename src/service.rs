@@ -576,6 +576,24 @@ pub async fn get_session_info(
     Ok(store.get_session_info(&session_id).await)
 }
 
+// ── Per-workspace tool switches ──
+
+pub async fn list_session_tools(
+    store: &Arc<Store>,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    store.session_tools().await.map_err(AppError::from)
+}
+
+pub async fn set_workspace_tools(
+    store: &Arc<Store>,
+    enabled: Vec<String>,
+) -> Result<(), AppError> {
+    store
+        .set_workspace_tools(enabled)
+        .await
+        .map_err(AppError::from)
+}
+
 // ── Continue a failed run ──
 
 pub async fn continue_session(store: &Arc<Store>) -> Result<(), AppError> {

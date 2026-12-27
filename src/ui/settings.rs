@@ -105,6 +105,8 @@ pub struct SettingsView {
     // Extensions
     extensions: Vec<Value>,
     extensions_loaded: bool,
+    session_tools: Vec<Value>,
+    tools_loaded: bool,
     extension_settings: Value,
     agent_dir: String,
     show_web_settings: bool,
@@ -267,6 +269,8 @@ impl SettingsView {
             skill_count: None,
             extensions: vec![],
             extensions_loaded: false,
+            session_tools: vec![],
+            tools_loaded: false,
             extension_settings: Value::Null,
             agent_dir: String::new(),
             show_web_settings: false,
@@ -312,7 +316,10 @@ impl SettingsView {
             SettingsTab::Mcp => {
                 self.mcp_view.update(cx, |view, cx| view.ensure_loaded(cx));
             }
-            SettingsTab::Extensions => self.ensure_extensions(cx),
+            SettingsTab::Extensions => {
+                self.ensure_extensions(cx);
+                self.ensure_tools(cx);
+            }
             SettingsTab::Keybindings => {}
         }
         cx.notify();
@@ -653,6 +660,90 @@ impl SettingsView {
     }
 
     // ── Extensions data ──
+
+    /// The selected session's agent tools, with which ones are active.
+    fn ensure_tools(&mut self, cx: &mut Context<Self>) {
+        if self.tools_loaded {
+            return;
+        }
+        self.tools_loaded = true;
+        self.refresh_tools(cx);
+    }
+
+    fn refresh_tools(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::list_session_tools(&store).await })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(tools) => {
+                    this.session_tools = tools;
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.tools_loaded = false;
+                    this.toast(
+                        ToastVariant::Error,
+                        t("settings.loadToolsFailed"),
+                        Some(error.to_string()),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Switch one tool of the workspace: its sessions run with exactly the
+    /// tools whose switches are on.
+    fn toggle_tool(&mut self, name: String, enabled: bool, cx: &mut Context<Self>) {
+        let mut enabled_tools: Vec<String> = self
+            .session_tools
+            .iter()
+            .filter(|tool| json_bool(tool, "active"))
+            .map(|tool| json_str(tool, "name").to_string())
+            .filter(|tool| *tool != name)
+            .collect();
+        if enabled {
+            enabled_tools.push(name.clone());
+        }
+        self.session_tools = self
+            .session_tools
+            .iter()
+            .map(|tool| {
+                let mut tool = tool.clone();
+                if json_str(&tool, "name") == name {
+                    tool["active"] = json!(enabled);
+                }
+                tool
+            })
+            .collect();
+        let backend = self.backend.clone();
+        let store = backend.store().clone();
+        cx.spawn(async move |this, cx| {
+            let result = backend
+                .run(async move { service::set_workspace_tools(&store, enabled_tools).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.refresh_tools(cx),
+                    Err(error) => {
+                        this.toast(
+                            ToastVariant::Error,
+                            t("settings.saveToolsFailed"),
+                            Some(error.to_string()),
+                            cx,
+                        );
+                        this.refresh_tools(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
     fn ensure_extensions(&mut self, cx: &mut Context<Self>) {
         if self.extensions_loaded {
@@ -1781,7 +1872,58 @@ impl SettingsView {
             }
             root = root.child(card);
         }
+        root = root.child(self.render_workspace_tools(&theme, cx));
         root.into_any_element()
+    }
+
+    /// Tools the workspace's sessions run with: a switch per tool, remembered
+    /// for the folder the selected session works in.
+    fn render_workspace_tools(
+        &mut self,
+        theme: &gpui_kit::component::theme::Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut section_col = v_flex().w_full().gap_1();
+        section_col = section_col
+            .child(section(t("settings.workspaceTools"), theme))
+            .child(
+                div()
+                    .pt_1()
+                    .text_size(px(11.5))
+                    .line_height(px(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings.workspaceToolsHint")),
+            );
+        if self.session_tools.is_empty() {
+            section_col = section_col.child(
+                div()
+                    .py_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t("settings.noTools")),
+            );
+        }
+        for tool in self.session_tools.clone() {
+            let name = json_str(&tool, "name").to_string();
+            let active = json_bool(&tool, "active");
+            let description = json_str(&tool, "description").to_string();
+            let hint = if description.is_empty() {
+                None
+            } else {
+                Some(crate::ui::ellipsize(description.lines().next().unwrap_or_default(), 110))
+            };
+            section_col = section_col.child(toggle_row(
+                format!("tool-toggle-{name}"),
+                name.clone(),
+                hint,
+                active,
+                cx.listener(move |this, checked: &bool, _, cx| {
+                    this.toggle_tool(name.clone(), *checked, cx);
+                }),
+                theme,
+            ));
+        }
+        section_col.into_any_element()
     }
 
     fn render_web_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {

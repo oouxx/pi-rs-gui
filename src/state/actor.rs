@@ -76,6 +76,15 @@ pub enum SessionCommand {
     },
     /// Abort the current run (if any). Works concurrently with a turn.
     Abort { reply: oneshot::Sender<()> },
+    /// The session's tools with whether each one is active.
+    GetTools {
+        reply: oneshot::Sender<Vec<serde_json::Value>>,
+    },
+    /// Run with exactly these tools (the workspace's set).
+    SetTools {
+        enabled: Vec<String>,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// Continue the run the context already holds — after a failed run,
     /// without typing a new message (pi-rs `retry`, i.e. `continue_run`).
     Continue { reply: oneshot::Sender<Result<(), String>> },
@@ -257,6 +266,30 @@ impl SessionActor {
             SessionCommand::Continue { reply } => {
                 let _ = reply.send(Ok(()));
                 self.start_turn(TurnInput::Continue).await;
+            }
+            SessionCommand::GetTools { reply } => {
+                let active = self.session.get_active_tool_names().await;
+                let mut items: Vec<serde_json::Value> = self
+                    .session
+                    .get_all_tools()
+                    .into_iter()
+                    .map(|tool| {
+                        json!({
+                            "name": tool.name,
+                            "description": tool.description,
+                            "active": active.contains(&tool.name),
+                        })
+                    })
+                    .collect();
+                items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                let _ = reply.send(items);
+            }
+            SessionCommand::SetTools { enabled, reply } => {
+                self.session.set_active_tools_by_name(&enabled).await;
+                // A new tool set changes the prompt: the header's context usage
+                // and the transcript's tool cards should see it.
+                self.emit_transcript().await;
+                let _ = reply.send(Ok(()));
             }
             SessionCommand::Abort { reply } => {
                 let settled = tokio::time::timeout(ABORT_TIMEOUT, self.session.abort())

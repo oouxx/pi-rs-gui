@@ -23,6 +23,7 @@ pub(crate) mod transcript;
 pub(crate) mod trust;
 pub(crate) mod types;
 pub(crate) mod ui;
+pub(crate) mod workspace_tools;
 
 pub use store::*;
 pub use transcript::*;

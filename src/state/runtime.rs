@@ -421,6 +421,15 @@ impl Store {
             None,
         );
         let (sid, file) = self.spawn_actor(&cwd, session_manager).await?;
+        // A workspace may name its own tool set: apply it as its session opens.
+        if let Some(enabled) = super::workspace_tools::enabled_tools(&cwd) {
+            let _ = self
+                .send_cmd(&sid, |reply| super::actor::SessionCommand::SetTools {
+                    enabled: enabled.clone(),
+                    reply,
+                })
+                .await;
+        }
         // Normally the runtime id equals the requested id. Backfill the file
         // path, and keep the record/selection consistent if they differ.
         if sid != session_id || file.is_some() {
