@@ -52,6 +52,44 @@ const FRONTEND_EVENTS: &[&str] = &[
     "auto_retry_end",
 ];
 
+/// The first model with usable credentials; the registry always holds
+/// builtins, so the only way this is `None` is an empty registry.
+fn fallback_model(
+    registry: &pi_coding_agent::core::model_registry::ModelRegistry,
+) -> pi_agent_core::pi_ai_types::Model {
+    let available = registry.get_available();
+    available.into_iter().next().unwrap_or_else(|| {
+        // No provider has auth configured (fresh install, no env keys, no
+        // models.json). Fall back to the first model in the registry so
+        // session creation succeeds; the agent surfaces a graceful "No API
+        // key configured" error on the first message instead of panicking.
+        registry
+            .get_models()
+            .into_iter()
+            .next()
+            .expect("registry always has builtin models")
+    })
+}
+
+/// The (provider, model) the session last ran with, read from the newest
+/// message that records one. Sessions don't store a session-level model, so
+/// this is how a reopened conversation keeps its model.
+fn last_session_model(
+    session_manager: &pi_coding_agent::core::session_manager::SessionManager,
+) -> Option<(String, String)> {
+    use pi_coding_agent::core::session_manager::SessionEntry;
+    for entry in session_manager.get_entries().iter().rev() {
+        if let SessionEntry::Message { message, .. } = entry {
+            let provider = message.get("provider").and_then(serde_json::Value::as_str)?;
+            let model = message.get("model").and_then(serde_json::Value::as_str)?;
+            if !provider.is_empty() && !model.is_empty() {
+                return Some((provider.to_string(), model.to_string()));
+            }
+        }
+    }
+    None
+}
+
 impl Store {
     /// Build the runtime factory closure that creates AgentSessions.
     ///
@@ -109,21 +147,24 @@ impl Store {
                         .as_ref()
                         .and_then(|p| model_id.as_ref().and_then(|m| registry.find(p, m)));
 
-                    let model = initial_model.unwrap_or_else(|| {
-                        let available = registry.get_available();
-                        available.into_iter().next().unwrap_or_else(|| {
-                            // No provider has auth configured (fresh install, no env
-                            // keys, no models.json). Fall back to the first model in
-                            // the registry so session creation succeeds; the agent
-                            // surfaces a graceful "No API key configured" error on
-                            // the first message instead of panicking here.
-                            registry
-                                .get_models()
-                                .into_iter()
-                                .next()
-                                .expect("registry always has builtin models")
-                        })
-                    });
+                    // Reopening an old conversation keeps the model it last
+                    // ran with (recorded on its messages) instead of adopting
+                    // the current global default or a fallback.
+                    let saved = last_session_model(&params.session_manager);
+                    let model = match saved {
+                        Some((saved_provider, saved_model_id)) => {
+                            let restored = pi_coding_agent::core::model_resolver::restore_model_from_session(
+                                &saved_provider,
+                                &saved_model_id,
+                                initial_model.as_ref(),
+                                registry,
+                            );
+                            restored
+                                .model
+                                .unwrap_or_else(|| initial_model.unwrap_or_else(|| fallback_model(registry)))
+                        }
+                        None => initial_model.unwrap_or_else(|| fallback_model(registry)),
+                    };
 
                     // `create_agent_session_from_services` returns the
                     // services it consumed, so the runtime result reuses them
@@ -560,3 +601,4 @@ impl Store {
         futures::future::join_all(shutdowns).await;
     }
 }
+
