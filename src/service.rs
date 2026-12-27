@@ -410,6 +410,8 @@ pub async fn set_web_extension_config(
     search: crate::state::extensions::WebSearchInput,
     fetch: crate::state::extensions::WebFetchInput,
 ) -> Result<serde_json::Value, AppError> {
+    // Two set_global calls persist webSearch and webFetch separately.
+    crate::state::config_watch::note_own_write("settings.json");
     crate::state::config_watch::note_own_write("settings.json");
     let mut out = crate::state::extensions::set_web_extension_config(search, fetch)?;
     let restart = store.restart_selected_actor().await;
@@ -559,6 +561,8 @@ pub async fn set_session_model(
     provider: String,
     model_id: String,
 ) -> Result<DesktopState, AppError> {
+    // `set_session_model` persists the new default model into settings.json.
+    crate::state::config_watch::note_own_write("settings.json");
     store
         .set_session_model(&provider, &model_id)
         .await
@@ -596,8 +600,8 @@ pub async fn get_session_info(
 
 /// Re-read the general settings after `settings.json` changed on disk.
 pub async fn reload_settings(store: &Arc<Store>) -> Result<(), AppError> {
-    // Applying the queue modes writes settings.json again: that write is ours.
-    crate::state::config_watch::note_own_write("settings.json");
+    // The queue-mode sync writes the same values back to settings.json; the
+    // watcher ignores identical-content rewrites, so no own-write note here.
     store.sync_queue_modes().await;
     store
         .mutate(|state| crate::state::model::hydrate_global_settings(state))

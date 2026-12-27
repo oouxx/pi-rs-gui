@@ -402,8 +402,17 @@ impl SessionActor {
                 follow_up,
                 reply,
             } => {
-                self.session.set_steering_mode(queue_mode(&steering)).await;
-                self.session.set_follow_up_mode(queue_mode(&follow_up)).await;
+                // `set_steering_mode` / `set_follow_up_mode` persist
+                // settings.json, so only call them when the live modes
+                // differ — a reload must not write the file back.
+                let steering = queue_mode(&steering);
+                let follow_up = queue_mode(&follow_up);
+                if self.session.steering_mode().await != steering {
+                    self.session.set_steering_mode(steering).await;
+                }
+                if self.session.follow_up_mode().await != follow_up {
+                    self.session.set_follow_up_mode(follow_up).await;
+                }
                 let _ = reply.send(());
             }
             SessionCommand::SetName { name, reply } => {
