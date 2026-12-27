@@ -347,7 +347,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -370,7 +370,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3110,7 +3110,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
- "windows-registry 0.6.1",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3440,7 +3440,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
- "windows-registry 0.6.1",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3845,7 +3845,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry 0.101.0",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3860,7 +3860,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -5839,8 +5839,8 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-core"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5864,8 +5864,8 @@ dependencies = [
 
 [[package]]
 name = "pi-ai"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5883,8 +5883,8 @@ dependencies = [
 
 [[package]]
 name = "pi-coding-agent"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -5923,8 +5923,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extension-api"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "async-trait",
  "futures",
@@ -5936,8 +5936,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extensions"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "async-trait",
  "pi-extension-api",
@@ -5950,8 +5950,8 @@ dependencies = [
 
 [[package]]
 name = "pi-mcp"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5998,8 +5998,8 @@ dependencies = [
 
 [[package]]
 name = "pi-tui"
-version = "1.87.24"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+version = "1.87.26"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "anstyle",
  "arboard",
@@ -7466,7 +7466,7 @@ version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32824fab5e16e6c4d86dc1ba84489390419a39f97699852b66480bb87d297ed8"
 dependencies = [
- "dirs 6.0.0",
+ "dirs 5.0.1",
 ]
 
 [[package]]
@@ -9272,7 +9272,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -9501,17 +9501,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-registry"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
-dependencies = [
- "windows-link 0.101.0",
- "windows-result 0.101.0",
- "windows-strings 0.101.0",
-]
-
-[[package]]
 name = "windows-result"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9539,15 +9528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-result"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a02baed928b12dbc90e3a37d1504af179d275e13427510f6bcded0607c9251a7"
-dependencies = [
- "windows-link 0.101.0",
-]
-
-[[package]]
 name = "windows-strings"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9563,15 +9543,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-strings"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3301e29c2a308301e0e84fe4242684b1310864f3e15aba65b4ae41f1a44f7f95"
-dependencies = [
- "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -9858,7 +9829,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "xai-grok-markdown"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "anstyle",
  "anstyle-lossy",
@@ -9880,7 +9851,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-markdown-core"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "pulldown-cmark",
  "strum 0.27.2",
@@ -9889,7 +9860,7 @@ dependencies = [
 [[package]]
 name = "xai-ratatui-textarea"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.24#b47f68271bd426f41a6fb85b9dcf616214b8751a"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
 dependencies = [
  "crossterm",
  "ratatui",

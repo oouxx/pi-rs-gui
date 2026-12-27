@@ -133,9 +133,24 @@ pub fn serialize_session_event(
         AgentSessionEvent::QueueUpdate {
             steering,
             follow_up,
+            steering_items,
+            follow_up_items,
         } => (
             "queue_update".into(),
-            json!({"steering": steering, "follow_up": follow_up}),
+            json!({
+                "steering": steering,
+                "follow_up": follow_up,
+                // pi-rs 1.87.26: each queued item carries a stable id the UI
+                // withdraws it by (`withdraw_queued`).
+                "steeringItems": steering_items
+                    .iter()
+                    .map(|item| json!({"id": item.id, "text": item.text}))
+                    .collect::<Vec<_>>(),
+                "followUpItems": follow_up_items
+                    .iter()
+                    .map(|item| json!({"id": item.id, "text": item.text}))
+                    .collect::<Vec<_>>(),
+            }),
         ),
         AgentSessionEvent::AutoRetryStart {
             attempt,
