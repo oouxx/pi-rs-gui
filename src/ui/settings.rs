@@ -301,6 +301,27 @@ impl SettingsView {
         }
     }
 
+    /// Re-read the general settings after `settings.json` changed on disk.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.settings_loaded = false;
+        self.ensure_settings(cx);
+        self.tools_loaded = false;
+        if self.active_tab == SettingsTab::Extensions {
+            self.ensure_tools(cx);
+            self.refresh_tools(cx);
+        }
+    }
+
+    /// Re-read the model providers after `models.json` changed on disk.
+    pub fn reload_models(&mut self, cx: &mut Context<Self>) {
+        self.models_view.update(cx, |view, cx| view.refresh(cx));
+    }
+
+    /// Re-read the MCP servers after `mcp.json` changed on disk.
+    pub fn reload_mcp(&mut self, cx: &mut Context<Self>) {
+        self.mcp_view.update(cx, |view, cx| view.refresh(cx));
+    }
+
     pub fn set_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         match tab {

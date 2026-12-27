@@ -250,6 +250,7 @@ pub async fn set_default_model(
     provider: String,
     model_id: String,
 ) -> Result<DesktopState, AppError> {
+    crate::state::config_watch::note_own_write("settings.json");
     Ok(store
         .mutate(|s| model::set_default_model(s, &provider, &model_id))
         .await)
@@ -259,6 +260,7 @@ pub async fn set_default_thinking_level(
     store: &Arc<Store>,
     thinking_level: String,
 ) -> Result<DesktopState, AppError> {
+    crate::state::config_watch::note_own_write("settings.json");
     Ok(store
         .mutate(|s| model::set_default_thinking_level(s, &thinking_level))
         .await)
@@ -285,6 +287,7 @@ pub async fn set_custom_provider(
     store: &Arc<Store>,
     config: serde_json::Value,
 ) -> Result<DesktopState, AppError> {
+    crate::state::config_watch::note_own_write("models.json");
     providers::set_custom_provider(&config)?;
     Ok(store.mutate(|_s| {}).await)
 }
@@ -293,6 +296,7 @@ pub async fn delete_custom_provider(
     store: &Arc<Store>,
     provider_id: String,
 ) -> Result<DesktopState, AppError> {
+    crate::state::config_watch::note_own_write("models.json");
     providers::delete_custom_provider(&provider_id)?;
     Ok(store.mutate(|_s| {}).await)
 }
@@ -406,6 +410,7 @@ pub async fn set_web_extension_config(
     search: crate::state::extensions::WebSearchInput,
     fetch: crate::state::extensions::WebFetchInput,
 ) -> Result<serde_json::Value, AppError> {
+    crate::state::config_watch::note_own_write("settings.json");
     let mut out = crate::state::extensions::set_web_extension_config(search, fetch)?;
     let restart = store.restart_selected_actor().await;
     out["applied"] = serde_json::json!(restart.is_ok());
@@ -438,6 +443,7 @@ pub async fn set_general_setting(
     key: String,
     value: serde_json::Value,
 ) -> Result<serde_json::Value, AppError> {
+    crate::state::config_watch::note_own_write("settings.json");
     crate::state::settings::set_general_setting(&key, value)?;
     if key == "steeringMode" || key == "followUpMode" {
         store.sync_queue_modes().await;
@@ -576,6 +582,17 @@ pub async fn get_session_info(
     Ok(store.get_session_info(&session_id).await)
 }
 
+/// Re-read the general settings after `settings.json` changed on disk.
+pub async fn reload_settings(store: &Arc<Store>) -> Result<(), AppError> {
+    // Applying the queue modes writes settings.json again: that write is ours.
+    crate::state::config_watch::note_own_write("settings.json");
+    store.sync_queue_modes().await;
+    store
+        .mutate(|state| crate::state::model::hydrate_global_settings(state))
+        .await;
+    Ok(())
+}
+
 // ── Per-workspace tool switches ──
 
 pub async fn list_session_tools(
@@ -662,6 +679,7 @@ pub async fn save_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::config_watch::note_own_write("mcp.json");
     mcp::save_server(&name, &config, scope.as_deref().unwrap_or("global"), &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -672,6 +690,7 @@ pub async fn delete_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::config_watch::note_own_write("mcp.json");
     mcp::delete_server(&name, &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -684,6 +703,7 @@ pub async fn update_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
+    crate::state::config_watch::note_own_write("mcp.json");
     mcp::update_server(&name, enabled, exposure.as_deref(), &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -801,6 +821,7 @@ pub async fn set_extension_enabled(
     name: String,
     enabled: bool,
 ) -> Result<serde_json::Value, AppError> {
+    crate::state::config_watch::note_own_write("settings.json");
     crate::state::extensions::set_extension_enabled(&name, enabled)?;
     let restart = store.restart_selected_actor().await;
     let mut out = json!({ "applied": restart.is_ok() });

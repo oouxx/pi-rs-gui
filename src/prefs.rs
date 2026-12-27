@@ -105,6 +105,7 @@ fn persist() {
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
+        crate::state::config_watch::note_own_write("ui-prefs.json");
     }
 }
 

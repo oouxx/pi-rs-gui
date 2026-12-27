@@ -15,6 +15,8 @@ pub enum UiEvent {
     Agent(FrontendEvent),
     Transcript(serde_json::Value),
     Terminal { session_id: String, data: String },
+    /// A config file was changed by someone else (a dotfile, another tool).
+    ConfigChanged(String),
 }
 
 /// Sender side of the UI event channel, shared by every backend task.
@@ -35,6 +37,10 @@ impl EventBus {
 
     pub fn emit_agent(&self, event: FrontendEvent) {
         let _ = self.tx.send(UiEvent::Agent(event));
+    }
+
+    pub fn emit_config(&self, file: &str) {
+        let _ = self.tx.send(UiEvent::ConfigChanged(file.to_string()));
     }
 
     pub fn emit_transcript(&self, payload: serde_json::Value) {

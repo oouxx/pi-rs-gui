@@ -74,6 +74,7 @@ pub enum ChatEvent {
     Toast(Toast),
     SessionFinished { title: String, failed: bool },
     TerminalOutput { session_id: String, data: String },
+    ConfigChanged(String),
 }
 
 #[derive(Clone, Debug, serde::Serialize, Default)]
@@ -795,6 +796,7 @@ impl ChatStore {
             UiEvent::Terminal { session_id, data } => {
                 cx.emit(ChatEvent::TerminalOutput { session_id, data });
             }
+            UiEvent::ConfigChanged(file) => cx.emit(ChatEvent::ConfigChanged(file)),
         }
     }
 

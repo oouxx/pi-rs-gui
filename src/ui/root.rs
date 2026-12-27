@@ -99,6 +99,7 @@ impl AppRoot {
         subscriptions.push(cx.subscribe(&chat, |this, _, event: &ChatEvent, cx| match event {
             ChatEvent::Toast(toast) => this.push_toast(toast.clone(), cx),
             ChatEvent::TerminalOutput { .. } => {}
+            ChatEvent::ConfigChanged(file) => this.on_config_changed(file.clone(), cx),
             ChatEvent::SessionFinished { title, failed } => {
                 if this.notifications_enabled {
                     let heading = if *failed {
@@ -162,6 +163,64 @@ impl AppRoot {
         };
         root.focus_handle.focus(window, cx);
         root
+    }
+
+    /// Another writer touched one of the config files: pick it up without a
+    /// restart. The app's own writes never reach here (`config_watch`).
+    fn on_config_changed(&mut self, file: String, cx: &mut Context<Self>) {
+        match file.as_str() {
+            "ui-prefs.json" => {
+                prefs::init();
+                theme::apply(cx);
+                crate::i18n::apply_component_locale(cx);
+                cx.refresh_windows();
+            }
+            "settings.json" => {
+                let backend = self.backend.clone();
+                let store = backend.store().clone();
+                cx.spawn(async move |_this, _cx| {
+                    let _ = backend
+                        .run(async move { service::reload_settings(&store).await })
+                        .await;
+                })
+                .detach();
+                self.settings_view.update(cx, |view, cx| view.reload(cx));
+                self.chat_view.update(cx, |view, cx| view.refresh_header(cx));
+                self.push_toast(
+                    Toast {
+                        variant: ToastVariant::Default,
+                        title: t("config.reloaded"),
+                        description: Some(file),
+                    },
+                    cx,
+                );
+            }
+            "models.json" => {
+                self.settings_view
+                    .update(cx, |view, cx| view.reload_models(cx));
+                self.chat_view.update(cx, |view, cx| view.refresh_header(cx));
+                self.push_toast(
+                    Toast {
+                        variant: ToastVariant::Default,
+                        title: t("config.reloaded"),
+                        description: Some(file),
+                    },
+                    cx,
+                );
+            }
+            "mcp.json" => {
+                self.settings_view.update(cx, |view, cx| view.reload_mcp(cx));
+                self.push_toast(
+                    Toast {
+                        variant: ToastVariant::Default,
+                        title: t("config.reloaded"),
+                        description: Some(file),
+                    },
+                    cx,
+                );
+            }
+            _ => {}
+        }
     }
 
     pub fn push_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {

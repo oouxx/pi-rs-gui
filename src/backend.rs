@@ -31,6 +31,7 @@ impl Backend {
             .thread_name("pi-rs")
             .build()?;
         let store = Store::new_with_runtime();
+        crate::state::config_watch::spawn(store.clone(), runtime.handle().clone());
         let rx = store
             .take_ui_events()
             .expect("UI event receiver already taken");
