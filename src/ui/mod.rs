@@ -10,8 +10,6 @@ pub mod side_panel;
 pub mod skills;
 pub mod terminal;
 
-use chrono::{DateTime, Utc};
-
 pub fn ellipsize(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -42,23 +40,6 @@ pub fn format_tokens(count: u64) -> String {
         format!("{:.1}k", count as f64 / 1_000.0)
     } else {
         count.to_string()
-    }
-}
-
-pub fn relative_time(iso: &str) -> String {
-    let Ok(time) = DateTime::parse_from_rfc3339(iso) else {
-        return String::new();
-    };
-    let now = Utc::now();
-    let seconds = (now - time.with_timezone(&Utc)).num_seconds().max(0);
-    if seconds < 60 {
-        crate::i18n::t("time.now")
-    } else if seconds < 3600 {
-        crate::i18n::tf("time.minutes", &[("n", (seconds / 60).to_string())])
-    } else if seconds < 86400 {
-        crate::i18n::tf("time.hours", &[("n", (seconds / 3600).to_string())])
-    } else {
-        crate::i18n::tf("time.days", &[("n", (seconds / 86400).to_string())])
     }
 }
 

@@ -2176,7 +2176,10 @@ impl Render for ChatView {
         let terminal_open = self.terminal_open;
         let side_panel_open = self.side_panel_open;
         let pending = self.pending_approvals(cx);
-        let pending_run = self.chat.read(cx).pending_run.clone();
+        let (pending_run, streaming) = {
+            let chat = self.chat.read(cx);
+            (chat.pending_run.clone(), chat.streaming)
+        };
         let timeline_panel = v_flex().size_full().min_h_0().child(timeline);
         let resizable_state = self.resizable_state.clone();
         let side_state = self.side_state.clone();
@@ -2217,7 +2220,7 @@ impl Render for ChatView {
             )
             .child(overlays)
             .when(self.find.open, |el| el.children(find_bar))
-            .when_some(pending_run, |el, run| {
+            .when_some(pending_run.filter(|_| !streaming), |el, run| {
                 el.child(self.render_pending_run_bar(&run, cx))
             })
             .when(!pending.is_empty(), |el| {

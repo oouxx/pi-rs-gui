@@ -298,6 +298,13 @@ impl ChatStore {
             self.active_session_id = Some(backend_selected.clone());
             self.start_session_view(&backend_selected, cx);
         }
+        let active_running = self
+            .active_session()
+            .map(|session| session.status == "running")
+            .unwrap_or(false);
+        if active_running {
+            self.pending_run = None;
+        }
         self.touch_sidebar();
         cx.notify();
     }
@@ -335,12 +342,17 @@ impl ChatStore {
             });
         })
         .detach();
-        self.check_pending_run(session_id, cx);
+        if !self.streaming {
+            self.check_pending_run(session_id, cx);
+        }
     }
 
     /// Look for work a dead run left behind: dangling tool calls or a context
     /// that never got its answer.
     fn check_pending_run(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.streaming {
+            return;
+        }
         let backend = self.backend.clone();
         let store = backend.store().clone();
         let sid = session_id.to_string();
@@ -351,6 +363,7 @@ impl ChatStore {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.transcript_gen != gen
+                    || this.streaming
                     || this.active_session_id.as_deref() != Some(sid.as_str())
                 {
                     return;
@@ -635,6 +648,7 @@ impl ChatStore {
         }
         self.streaming = true;
         self.retrying = None;
+        self.pending_run = None;
         cx.notify();
         let backend = self.backend.clone();
         let store = backend.store().clone();
@@ -874,6 +888,7 @@ impl ChatStore {
         let optimistic_id = user_message.id.clone();
         self.messages.push(user_message);
         self.streaming = true;
+        self.pending_run = None;
         cx.notify();
 
         let backend = self.backend.clone();
@@ -1014,6 +1029,7 @@ impl ChatStore {
                     .unwrap_or(attempt as u64) as u32;
                 self.drop_deltas();
                 self.streaming = true;
+                self.pending_run = None;
                 self.retrying = Some(RetryState {
                     attempt,
                     max_attempts,
@@ -1071,6 +1087,7 @@ impl ChatStore {
                     return;
                 }
                 self.streaming = true;
+                self.pending_run = None;
                 self.retrying = None;
                 let blocks = to_blocks(&raw_blocks);
                 let text = extract_text(&raw_blocks);

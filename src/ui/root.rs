@@ -26,7 +26,6 @@ use crate::prefs;
 use crate::service;
 use crate::theme;
 use crate::ui::chat::ChatView;
-use crate::ui::relative_time;
 use crate::ui::settings::{SettingsTab, SettingsView};
 use crate::ui::skills::SkillsView;
 use crate::ui::workspace_label;
@@ -66,6 +65,7 @@ pub struct AppRoot {
     toasts: Vec<ToastEntry>,
     next_toast_id: u64,
     focus_handle: FocusHandle,
+    focus_root_pending: bool,
     palette: Entity<CommandState>,
     palette_open: bool,
     pub notifications_enabled: bool,
@@ -162,6 +162,7 @@ impl AppRoot {
             toasts: vec![],
             next_toast_id: 1,
             focus_handle: focus_handle.clone(),
+            focus_root_pending: false,
             palette,
             palette_open: false,
             notifications_enabled: true,
@@ -266,9 +267,15 @@ impl AppRoot {
         );
     }
 
+    fn focus_root(&mut self, cx: &mut Context<Self>) {
+        self.focus_root_pending = true;
+        cx.notify();
+    }
+
     pub fn set_view(&mut self, view: AppView, cx: &mut Context<Self>) {
         self.view = view;
         self.project_menu_open = false;
+        self.focus_root(cx);
         cx.notify();
     }
 
@@ -277,6 +284,7 @@ impl AppRoot {
         self.settings_view.update(cx, |view, cx| view.set_tab(tab, cx));
         self.view = AppView::Settings;
         self.project_menu_open = false;
+        self.focus_root(cx);
         cx.notify();
     }
 
@@ -379,8 +387,7 @@ impl AppRoot {
             }
             "openSettings" => {
                 if self.view == AppView::Settings {
-                    self.view = AppView::Chat;
-                    cx.notify();
+                    self.set_view(AppView::Chat, cx);
                 } else {
                     let tab = self.settings_tab;
                     self.open_settings(tab, cx);
@@ -432,8 +439,7 @@ impl AppRoot {
                     .update(cx, |view, cx| view.new_terminal(window, cx));
             }
             "openSkills" => {
-                self.view = AppView::Skills;
-                cx.notify();
+                self.set_view(AppView::Skills, cx);
             }
             _ => {}
         }
@@ -773,6 +779,7 @@ impl AppRoot {
                             .hover(|style| style.bg(theme.secondary))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.view = AppView::Chat;
+                                this.focus_root(cx);
                                 let message_id = timestamp.map(|ts| format!("msg-{ts}"));
                                 this.chat
                                     .update(cx, |chat, cx| chat.select_session(session_id.clone(), cx));
@@ -1208,6 +1215,9 @@ impl AppRoot {
                         prefs::set_current_project(Some(path_for_click.clone()));
                         this.project_menu_open = false;
                         this.view = AppView::Chat;
+                        if target_session.is_some() {
+                            this.focus_root(cx);
+                        }
                         if let Some(session_id) = target_session {
                             if this.chat.read(cx).active_session_id.as_deref()
                                 != Some(session_id.as_str())
@@ -1298,9 +1308,8 @@ impl AppRoot {
             .approvals
             .iter()
             .any(|approval| approval.session == session.id);
-        let time_label = relative_time(&session.updated_at);
         let group = SharedString::from(format!("session-row-{}", session.id));
-        let meta_visible = running || !time_label.is_empty();
+        let meta_visible = running;
         h_flex()
             .id(SharedString::from(format!("session-{}", session.id)))
             .group(group.clone())
@@ -1318,6 +1327,7 @@ impl AppRoot {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.project_menu_open = false;
                 this.view = AppView::Chat;
+                this.focus_root(cx);
                 this.chat
                     .update(cx, |chat, cx| chat.select_session(id.clone(), cx));
                 cx.notify();
@@ -1374,14 +1384,6 @@ impl AppRoot {
                                 .group_hover(group.clone(), |this| this.invisible())
                                 .when(running, |el| {
                                     el.child(Spinner::new().xsmall().color(theme.primary))
-                                })
-                                .when(!running && !time_label.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(theme.muted_foreground)
-                                            .child(time_label.clone()),
-                                    )
                                 }),
                         )
                     })
@@ -1507,7 +1509,12 @@ impl AppRoot {
 }
 
 impl Render for AppRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_root_pending {
+            self.focus_root_pending = false;
+            let focus = self.focus_handle.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
         let theme = cx.theme().clone();
         let sidebar = if self.sidebar_collapsed {
             None

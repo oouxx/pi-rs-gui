@@ -298,6 +298,10 @@ impl SessionActor {
                 let _ = reply.send(result);
             }
             SessionCommand::PendingRun { reply } => {
+                if self.session.is_streaming().await {
+                    let _ = reply.send(json!({ "pending": false }));
+                    return;
+                }
                 let state = self.session.pending_run_state().await;
                 let _ = reply.send(json!({
                     "pending": state.has_pending_work(),
