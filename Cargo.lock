@@ -3860,7 +3860,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -5839,8 +5839,8 @@ dependencies = [
 
 [[package]]
 name = "pi-agent-core"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5864,8 +5864,8 @@ dependencies = [
 
 [[package]]
 name = "pi-ai"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5883,8 +5883,8 @@ dependencies = [
 
 [[package]]
 name = "pi-coding-agent"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -5923,8 +5923,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extension-api"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "async-trait",
  "futures",
@@ -5936,8 +5936,8 @@ dependencies = [
 
 [[package]]
 name = "pi-extensions"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "async-trait",
  "pi-extension-api",
@@ -5950,8 +5950,8 @@ dependencies = [
 
 [[package]]
 name = "pi-mcp"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6000,8 +6000,8 @@ dependencies = [
 
 [[package]]
 name = "pi-tui"
-version = "1.87.26"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+version = "1.87.27"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "anstyle",
  "arboard",
@@ -9274,7 +9274,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9831,7 +9831,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 [[package]]
 name = "xai-grok-markdown"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "anstyle",
  "anstyle-lossy",
@@ -9853,7 +9853,7 @@ dependencies = [
 [[package]]
 name = "xai-grok-markdown-core"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "pulldown-cmark",
  "strum 0.27.2",
@@ -9862,7 +9862,7 @@ dependencies = [
 [[package]]
 name = "xai-ratatui-textarea"
 version = "0.1.0"
-source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.26#f44a321f91b61830e8c28cd8588ff14329c7a638"
+source = "git+https://github.com/oouxx/pi-rs?tag=v1.87.27#b2294b42d01b5373b35a93ada04f8a9f59bd4409"
 dependencies = [
  "crossterm",
  "ratatui",
