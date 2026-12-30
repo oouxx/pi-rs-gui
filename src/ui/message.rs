@@ -332,7 +332,7 @@ pub fn render_message(
                     );
                 }
             } else {
-                let rows = assistant_rows(msg, live);
+                let rows = assistant_rows(msg);
                 let row_count = rows.len();
                 for (index, row) in rows.into_iter().enumerate() {
                     let key = format!("{}-r{index}", msg.id);

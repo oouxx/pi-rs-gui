@@ -304,7 +304,11 @@ impl ChatStore {
                 this.switching = false;
                 if let Ok(payload) = result {
                     this.drop_deltas();
-                    this.step_offset = 0;
+                    this.step_offset = payload
+                        .as_ref()
+                        .and_then(|p| p.get("stepOffset"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
                     this.messages = transcript_payload_messages(payload.as_ref());
                     this.transcript_revision = this.transcript_revision.wrapping_add(1);
                 }
@@ -942,6 +946,7 @@ impl ChatStore {
         self.streaming = false;
         self.drop_deltas();
         self.step_offset = 0;
+        self.transcript_gen += 1;
         let mut messages = transcript_payload_messages(payload.as_ref());
         let run_error = payload
             .as_ref()

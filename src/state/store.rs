@@ -59,6 +59,11 @@ pub struct Store {
     /// Sync mirror of `state.selected_session_id` for code that cannot await
     /// the state lock (agent event callbacks filter on it).
     selected: std::sync::Mutex<String>,
+    /// The assistant step still streaming in each session. pi-rs appends a
+    /// finished step to the session's message list only on `message_end`, so
+    /// the switch snapshot needs this to keep showing the in-flight step.
+    partials:
+        std::sync::Mutex<std::collections::HashMap<String, pi_agent_core::types::AgentMessage>>,
     /// UI event channel; the app drains the receiver on its own executor.
     pub events: EventBus,
     ui_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<UiEvent>>>,
@@ -73,6 +78,7 @@ impl Store {
             actors: ActorRegistry::new(),
             terminals: tokio::sync::Mutex::new(vec![]),
             selected: std::sync::Mutex::new(String::new()),
+            partials: std::sync::Mutex::new(std::collections::HashMap::new()),
             events,
             ui_rx: std::sync::Mutex::new(Some(ui_rx)),
         })
@@ -107,6 +113,7 @@ impl Store {
             actors: ActorRegistry::new(),
             terminals: tokio::sync::Mutex::new(vec![]),
             selected: std::sync::Mutex::new(selected),
+            partials: std::sync::Mutex::new(std::collections::HashMap::new()),
             events,
             ui_rx: std::sync::Mutex::new(Some(ui_rx)),
         })
@@ -152,6 +159,61 @@ impl Store {
             ui::persist_state(&result);
         }
         result
+    }
+
+    /// Mirror a session event into that session's in-flight assistant step.
+    pub fn track_stream_event(
+        &self,
+        session_id: &str,
+        event: pi_coding_agent::core::agent_session::AgentSessionEvent,
+    ) {
+        use pi_agent_core::types::AgentMessage;
+        use pi_coding_agent::core::agent_session::AgentSessionEvent;
+        let mut partials = self
+            .partials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match event {
+            AgentSessionEvent::MessageStart {
+                message: message @ AgentMessage::Assistant { .. },
+            } => {
+                partials.insert(session_id.to_string(), message);
+            }
+            AgentSessionEvent::MessageUpdate { message, .. } => {
+                if matches!(message, AgentMessage::Assistant { .. })
+                    && partials.contains_key(session_id)
+                {
+                    partials.insert(session_id.to_string(), message);
+                }
+            }
+            AgentSessionEvent::MessageEnd {
+                message: AgentMessage::Assistant { .. },
+            }
+            | AgentSessionEvent::AgentEnd { .. } => {
+                partials.remove(session_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// The assistant step currently streaming in `session_id`, if any.
+    pub fn streaming_partial(
+        &self,
+        session_id: &str,
+    ) -> Option<pi_agent_core::types::AgentMessage> {
+        self.partials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .cloned()
+    }
+
+    /// Forget the in-flight step once the run or the actor is gone.
+    pub fn clear_streaming_partial(&self, session_id: &str) {
+        self.partials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
     }
 
     /// Send a command to a session's actor and await its oneshot reply.

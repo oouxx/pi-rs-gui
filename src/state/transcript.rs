@@ -185,6 +185,55 @@ pub fn serialize_session_event(
     Some(pair)
 }
 
+/// Content blocks a streaming step would append to: the merged assistant bubble
+/// holds every assistant message after the last user message.
+fn trailing_assistant_blocks(msgs: &[AgentMessage]) -> usize {
+    let mut blocks = 0;
+    for msg in msgs.iter().rev() {
+        match msg {
+            AgentMessage::Assistant { content, .. } => blocks += content.len(),
+            AgentMessage::User { .. } => break,
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// Append the in-flight assistant step to the session's messages for a switch
+/// snapshot and return the block offset the step lands at inside the merged
+/// assistant bubble. The partial is dropped when the step was already
+/// committed while the snapshot was being assembled.
+pub fn with_streaming_partial(
+    msgs: &mut Vec<AgentMessage>,
+    partial: Option<AgentMessage>,
+) -> usize {
+    let step_offset = trailing_assistant_blocks(msgs);
+    let Some(mut partial) = partial else {
+        return step_offset;
+    };
+    let AgentMessage::Assistant {
+        timestamp,
+        stop_reason,
+        error_message,
+        ..
+    } = &mut partial
+    else {
+        return step_offset;
+    };
+    let timestamp = *timestamp;
+    let committed = msgs.iter().rev().find_map(|msg| match msg {
+        AgentMessage::Assistant { timestamp, .. } => Some(*timestamp),
+        _ => None,
+    });
+    if committed == Some(timestamp) {
+        return step_offset;
+    }
+    *stop_reason = None;
+    *error_message = None;
+    msgs.push(partial);
+    step_offset
+}
+
 /// Number of compact child messages kept per subagent in a live update, and
 /// the per-field caps applied to them. The upstream `details.results[].messages`
 /// snapshot grows with the run (and is resent on every child `message_end`), so
@@ -961,3 +1010,4 @@ mod tests {
         assert!(block.get("interrupted").is_none());
     }
 }
+

@@ -230,7 +230,9 @@ impl Store {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .clone();
-                        let Some((et, data)) = serialize_session_event(&event) else {
+                        let serialized = serialize_session_event(&event);
+                        store2.track_stream_event(&sid, event);
+                        let Some((et, data)) = serialized else {
                             return;
                         };
                         // Status follows the RUN, not individual turns: a
@@ -486,6 +488,7 @@ impl Store {
     /// actor for the same session cannot overlap the old one's MCP processes
     /// or session file writes.
     pub async fn shutdown_actor(self: &Arc<Self>, session_id: &str) {
+        self.clear_streaming_partial(session_id);
         if let Some(handle) = self.actors.remove(session_id).await {
             let (reply, rx) = tokio::sync::oneshot::channel();
             if handle.tx.send(SessionCommand::Shutdown { reply }).is_ok() {

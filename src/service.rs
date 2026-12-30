@@ -292,8 +292,12 @@ pub async fn get_selected_transcript(
     let orphan_reason = (!is_running).then_some(crate::state::INTERRUPTED_TOOL_MESSAGE);
 
     if store.actors.contains(&sess_id).await {
-        let in_memory = store.get_messages().await;
-        if !in_memory.is_empty() {
+        let partial = is_running
+            .then(|| store.streaming_partial(&sess_id))
+            .flatten();
+        let mut in_memory = store.get_messages().await;
+        if !in_memory.is_empty() || partial.is_some() {
+            let step_offset = crate::state::with_streaming_partial(&mut in_memory, partial);
             let transcript = match orphan_reason {
                 Some(reason) => {
                     crate::state::build_display_transcript_interrupted(&in_memory, reason)
@@ -301,9 +305,11 @@ pub async fn get_selected_transcript(
                 None => crate::state::build_display_transcript(&in_memory),
             };
             if !transcript.is_empty() {
-                return Ok(Some(
-                    json!({"sessionId": sess_id, "transcript": transcript}),
-                ));
+                let mut payload = json!({"sessionId": sess_id, "transcript": transcript});
+                if is_running {
+                    payload["stepOffset"] = json!(step_offset);
+                }
+                return Ok(Some(payload));
             }
         }
     }

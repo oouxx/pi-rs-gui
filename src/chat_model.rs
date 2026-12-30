@@ -865,24 +865,18 @@ pub struct RunSummary {
 
 /// Group an assistant message's blocks into answers and runs. A run is
 /// everything between two answers: notes, thinking, tool calls and pictures.
-/// `live` marks the message still being streamed, whose last text shows as an
-/// answer before the run is known to be over.
-pub fn assistant_rows(msg: &DisplayMessage, live: bool) -> Vec<MsgRow<'_>> {
+/// Text after the last tool call is an answer; text before one is a note.
+pub fn assistant_rows(msg: &DisplayMessage) -> Vec<MsgRow<'_>> {
     let last_tool = msg
         .blocks
         .iter()
         .rposition(|block| matches!(block, Block::ToolCall(_)));
-    let last_text = msg
-        .blocks
-        .iter()
-        .rposition(|block| matches!(block, Block::Text { .. }));
     let mut rows: Vec<MsgRow<'_>> = Vec::new();
     let mut run: Vec<RunStep<'_>> = Vec::new();
     for (index, block) in msg.blocks.iter().enumerate() {
         match block {
             Block::Text { text } => {
-                let answer =
-                    last_tool.map_or(true, |tool| index > tool) || (live && Some(index) == last_text);
+                let answer = last_tool.map_or(true, |tool| index > tool);
                 if text.trim().is_empty() {
                     continue;
                 }
