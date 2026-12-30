@@ -1309,7 +1309,7 @@ impl AppRoot {
             .iter()
             .any(|approval| approval.session == session.id);
         let group = SharedString::from(format!("session-row-{}", session.id));
-        let meta_visible = running;
+        let meta_visible = running || waiting_approval;
         h_flex()
             .id(SharedString::from(format!("session-{}", session.id)))
             .group(group.clone())
@@ -1332,30 +1332,6 @@ impl AppRoot {
                     .update(cx, |chat, cx| chat.select_session(id.clone(), cx));
                 cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(18.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(waiting_approval, |el| {
-                        el.child(
-                            Icon::new(IconName::ShieldCheck)
-                                .size(px(12.))
-                                .text_color(theme.warning),
-                        )
-                    })
-                    .when(waiting_approval == false && (active || session.unread), |el| {
-                        el.child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(theme.primary),
-                        )
-                    }),
-            )
             .child(
                 div()
                     .min_w_0()
@@ -1382,7 +1358,14 @@ impl AppRoot {
                                 .justify_end()
                                 .gap_1()
                                 .group_hover(group.clone(), |this| this.invisible())
-                                .when(running, |el| {
+                                .when(waiting_approval, |el| {
+                                    el.child(
+                                        Icon::new(IconName::ShieldCheck)
+                                            .size(px(12.))
+                                            .text_color(theme.warning),
+                                    )
+                                })
+                                .when(!waiting_approval && running, |el| {
                                     el.child(Spinner::new().xsmall().color(theme.primary))
                                 }),
                         )
