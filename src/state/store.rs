@@ -90,6 +90,15 @@ impl Store {
         }
         s.sessions = super::session::scan_existing_sessions();
         super::model::hydrate_global_settings(&mut s);
+        if !restored
+            .global_model_settings
+            .enabled_model_patterns
+            .is_empty()
+        {
+            s.global_model_settings.enabled_model_patterns = restored
+                .global_model_settings
+                .enabled_model_patterns;
+        }
         s.revision += 1;
         let selected = s.selected_session_id.clone();
         let (events, ui_rx) = EventBus::new();
