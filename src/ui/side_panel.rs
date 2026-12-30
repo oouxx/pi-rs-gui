@@ -123,6 +123,7 @@ pub struct SidePanel {
     subagent_messages: Option<(String, Vec<Value>)>,
     subagent_loading: Option<String>,
     last_messages: usize,
+    last_transcript_revision: u64,
     last_streaming: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -154,6 +155,7 @@ impl SidePanel {
             subagent_messages: None,
             subagent_loading: None,
             last_messages: 0,
+            last_transcript_revision: 0,
             last_streaming: false,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -163,6 +165,7 @@ impl SidePanel {
     fn on_chat_changed(&mut self, _chat: Entity<ChatStore>, cx: &mut Context<Self>) {
         let cwd = self.chat.read(cx).active_cwd();
         let messages = self.chat.read(cx).messages.len();
+        let transcript_revision = self.chat.read(cx).transcript_revision;
         let streaming = self.chat.read(cx).streaming;
         let finished = self.last_streaming && !streaming;
         self.last_streaming = streaming;
@@ -172,8 +175,11 @@ impl SidePanel {
             self.reset();
             changed = true;
         }
-        if self.tab == SideTab::Subagents && messages != self.last_messages {
-            self.collect_subagents(cx);
+        if self.tab == SideTab::Subagents
+            && (messages != self.last_messages
+                || transcript_revision != self.last_transcript_revision
+                || finished)
+        {
             changed = true;
         }
         // A finished run may have changed the working tree: show it as it is
@@ -384,6 +390,7 @@ impl SidePanel {
 
     fn collect_subagents(&mut self, cx: &mut Context<Self>) {
         self.last_messages = self.chat.read(cx).messages.len();
+        self.last_transcript_revision = self.chat.read(cx).transcript_revision;
         let mut runs: Vec<SubagentRun> = Vec::new();
         for message in &self.chat.read(cx).messages {
             for block in &message.blocks {

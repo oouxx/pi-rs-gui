@@ -111,6 +111,7 @@ pub struct ChatStore {
     pub pending_run: Option<Value>,
     pub retrying: Option<RetryState>,
     pub loading: bool,
+    pub transcript_revision: u64,
     step_offset: usize,
     delta_queue: Vec<StreamDelta>,
     pending_flush: bool,
@@ -159,6 +160,7 @@ impl ChatStore {
             pending_run: None,
             retrying: None,
             loading: true,
+            transcript_revision: 0,
             step_offset: 0,
             delta_queue: vec![],
             pending_flush: false,
@@ -337,6 +339,7 @@ impl ChatStore {
                     this.drop_deltas();
                     this.step_offset = 0;
                     this.messages = transcript_payload_messages(payload.as_ref());
+                    this.transcript_revision = this.transcript_revision.wrapping_add(1);
                 }
                 cx.notify();
             });
@@ -1008,6 +1011,7 @@ impl ChatStore {
             });
         }
         self.messages = messages;
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.retrying = None;
         cx.notify();
     }
@@ -1228,6 +1232,7 @@ impl ChatStore {
                         images,
                     },
                 );
+                self.transcript_revision = self.transcript_revision.wrapping_add(1);
                 cx.notify();
             }
             _ => {}
