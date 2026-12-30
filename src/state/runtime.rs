@@ -190,44 +190,12 @@ impl Store {
                         (!models.is_empty()).then_some(models)
                     };
 
-                    // `create_agent_session_from_services` hardcodes
-                    // `enable_extensions: false`, so it never auto-discovers
-                    // the built-in Rust extensions. Build the registry here
-                    // from settings (the same way the SDK does) and inject it
-                    // explicitly — otherwise web_search/subagent disappear
-                    // from resumed sessions even when enabled.
-                    let extension_registry = {
-                        let mut web_search = services.settings_manager.get_web_search_config();
-                        let configured_key = web_search
-                            .deepseek
-                            .as_ref()
-                            .and_then(|deepseek| deepseek.api_key.as_deref())
-                            .and_then(
-                                pi_coding_agent::core::resolve_config_value::resolve_config_value,
-                            );
-                        let api_key = configured_key.or_else(|| {
-                            services.model_registry.get_api_key_for_provider("deepseek")
-                        });
-                        web_search
-                            .deepseek
-                            .get_or_insert_with(Default::default)
-                            .api_key = api_key;
-                        pi_coding_agent::core::extensions::builtin_extension_registry(
-                            true,
-                            &services.settings_manager.get_extensions_enabled(),
-                            &web_search,
-                            &services.settings_manager.get_web_fetch_config(),
-                        )
-                        .unwrap_or_default()
-                    };
-
-                    // The approval gate rides beside the built-in extensions:
-                    // a gated tool call parks here until a person answers.
-                    let mut extension_registry = extension_registry;
-                    super::tool_policy::register_gate(
-                        &mut extension_registry,
-                        &store,
-                        Arc::clone(&sid_holder),
+                    let gate = super::tool_policy::GateHandle::new(&store, Arc::clone(&sid_holder));
+                    let extension_registry = super::extensions::session_registry(
+                        &services.settings_manager,
+                        &services.model_registry,
+                        Some(gate),
+                        &services.agent_dir,
                     );
 
                     let (session, services, result) =

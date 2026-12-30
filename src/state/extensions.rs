@@ -14,14 +14,20 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;
 use std::collections::HashMap as Map;
+use std::sync::Arc;
 
 use pi_coding_agent::config;
 use pi_coding_agent::core::extensions::{
-    builtin_extension_registry, ExtensionRegistry, BUILTIN_EXTENSION_IDS,
+    builtin_extension_registry, builtin_extension_registry_with_runner, ExtensionRegistry,
+    BUILTIN_EXTENSION_IDS,
 };
+use pi_coding_agent::core::model_registry::ModelRegistry;
 use pi_coding_agent::core::settings_manager::SettingsManager;
+use pi_coding_agent::core::subagent_runner::{SdkSubagentRunner, SubagentChildRegistryFactory};
 use serde::Deserialize;
 use serde_json::{json, Map as JsonMap, Value};
+
+use super::tool_policy::GateHandle;
 
 /// Build a registry for an explicit `extensionsEnabled` map (no settings read).
 #[cfg(test)]
@@ -38,6 +44,45 @@ fn settings_manager() -> SettingsManager {
         agent_dir.to_string_lossy().as_ref(),
         Some(agent_dir.to_string_lossy().as_ref()),
     )
+}
+
+pub fn session_registry(
+    settings: &SettingsManager,
+    model_registry: &ModelRegistry,
+    gate: Option<GateHandle>,
+    agent_dir: &str,
+) -> ExtensionRegistry {
+    let factory: SubagentChildRegistryFactory =
+        Arc::new(move |settings, model_registry, runner| {
+            let mut web_search = settings.get_web_search_config();
+            let configured_key = web_search
+                .deepseek
+                .as_ref()
+                .and_then(|deepseek| deepseek.api_key.as_deref())
+                .and_then(pi_coding_agent::core::resolve_config_value::resolve_config_value);
+            let api_key =
+                configured_key.or_else(|| model_registry.get_api_key_for_provider("deepseek"));
+            web_search
+                .deepseek
+                .get_or_insert_with(Default::default)
+                .api_key = api_key;
+            let mut registry = builtin_extension_registry_with_runner(
+                true,
+                &settings.get_extensions_enabled(),
+                &web_search,
+                &settings.get_web_fetch_config(),
+                runner,
+            )
+            .unwrap_or_default();
+            if let Some(gate) = &gate {
+                gate.register(&mut registry);
+            }
+            registry
+        });
+    let runner = SdkSubagentRunner::new(agent_dir.to_string())
+        .with_extension_factory(Arc::clone(&factory))
+        .boxed();
+    (factory)(settings, model_registry, runner)
 }
 
 /// Derive the extension name from a stamped `<builtin:name>` source path.

@@ -330,3 +330,24 @@ pub fn register_gate(
         create_builtin_source_info("pi-rs-gui-approvals"),
     );
 }
+
+#[derive(Clone)]
+pub struct GateHandle {
+    store: Weak<Store>,
+    session: Arc<Mutex<String>>,
+}
+
+impl GateHandle {
+    pub fn new(store: &Arc<Store>, session: Arc<Mutex<String>>) -> Self {
+        Self {
+            store: Arc::downgrade(store),
+            session,
+        }
+    }
+
+    pub fn register(&self, registry: &mut ExtensionRegistry) {
+        if let Some(store) = self.store.upgrade() {
+            register_gate(registry, &store, Arc::clone(&self.session));
+        }
+    }
+}
