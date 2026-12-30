@@ -14,10 +14,10 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 gpui-kit = { version = "1.1.0", features = ["syntect"] }
-pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.27" }
-pi-agent-core = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.27" }
-pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.27" }
-pi-extension-api = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.27" }
+pi-coding-agent = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.28" }
+pi-agent-core = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.28" }
+pi-ai = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.28" }
+pi-extension-api = { git = "https://github.com/oouxx/pi-rs", tag = "v1.87.28" }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
