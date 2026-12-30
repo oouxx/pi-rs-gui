@@ -109,12 +109,15 @@ pub fn serialize_session_event(
             partial_result,
             ..
         } => {
-            let mut partial = partial_result.clone();
-            if tool_name == "subagent" {
-                if let Some(details) = partial.get_mut("details") {
-                    shrink_subagent_details(details);
-                }
-            }
+            // A running subagent update carries every child message so far.
+            // Keep only a bounded, compact step list so the UI can draw the
+            // live transcript without cloning the whole nested conversation on
+            // every child `message_end`.
+            let partial = if tool_name == "subagent" {
+                compact_subagent_payload(partial_result)
+            } else {
+                partial_result.clone()
+            };
             (
                 "tool_execution_update".into(),
                 json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "partial_result": partial}),
@@ -126,13 +129,13 @@ pub fn serialize_session_event(
             result,
             is_error,
         } => {
-            let mut result = result.clone();
-            image_cache::spill_content(&mut result);
-            if tool_name == "subagent" {
-                if let Some(details) = result.get_mut("details") {
-                    shrink_subagent_details(details);
-                }
-            }
+            let result = if tool_name == "subagent" {
+                shrink_subagent_payload(result)
+            } else {
+                let mut result = result.clone();
+                image_cache::spill_content(&mut result);
+                result
+            };
             (
                 "tool_execution_end".into(),
                 json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "result": result, "is_error": is_error}),
@@ -182,48 +185,265 @@ pub fn serialize_session_event(
     Some(pair)
 }
 
-/// Keep only the last assistant message that carries text in every subagent
-/// result: the UI reads nothing else out of `messages`, while the full nested
-/// conversation can be megabytes per tool call.
-fn shrink_subagent_details(details: &mut serde_json::Value) {
-    let Some(results) = details
-        .get_mut("results")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
+/// Number of compact child messages kept per subagent in a live update, and
+/// the per-field caps applied to them. The upstream `details.results[].messages`
+/// snapshot grows with the run (and is resent on every child `message_end`), so
+/// the live payload is bounded to a readable tail.
+const LIVE_SUBAGENT_MESSAGES: usize = 16;
+const LIVE_SUBAGENT_TEXT_CHARS: usize = 600;
+const LIVE_SUBAGENT_ARGS_CHARS: usize = 160;
+const LIVE_SUBAGENT_RESULT_CHARS: usize = 400;
+
+/// Shrink a running subagent `ToolExecutionUpdate` payload without cloning the
+/// full nested conversation: keep every other field and replace each result's
+/// `messages` with a compact transcript tail.
+fn compact_subagent_payload(value: &serde_json::Value) -> serde_json::Value {
+    let Some(record) = value.as_object() else {
+        return value.clone();
     };
-    for result in results {
-        let Some(messages) = result
-            .get_mut("messages")
-            .and_then(serde_json::Value::as_array_mut)
-        else {
-            continue;
-        };
-        let keep = messages.iter().rposition(|message| {
-            if message.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
-                return false;
-            }
-            match message.get("content") {
-                Some(serde_json::Value::String(text)) => !text.is_empty(),
-                Some(serde_json::Value::Array(blocks)) => blocks.iter().any(|block| {
-                    block.get("type").and_then(serde_json::Value::as_str) == Some("text")
-                        && block
-                            .get("text")
-                            .and_then(serde_json::Value::as_str)
-                            .map_or(false, |text| !text.is_empty())
-                }),
-                _ => false,
-            }
-        });
-        match keep {
-            Some(index) => {
-                let last = messages[index].clone();
-                messages.clear();
-                messages.push(last);
-            }
-            None => messages.clear(),
+    let mut out = serde_json::Map::with_capacity(record.len());
+    for (key, field) in record {
+        if key == "details" {
+            out.insert(key.clone(), compact_subagent_details(field));
+        } else {
+            out.insert(key.clone(), field.clone());
         }
     }
+    serde_json::Value::Object(out)
+}
+
+fn compact_subagent_details(details: &serde_json::Value) -> serde_json::Value {
+    let Some(record) = details.as_object() else {
+        return details.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(record.len());
+    for (key, field) in record {
+        if key != "results" {
+            out.insert(key.clone(), field.clone());
+            continue;
+        }
+        let Some(results) = field.as_array() else {
+            out.insert(key.clone(), field.clone());
+            continue;
+        };
+        let compacted = results
+            .iter()
+            .map(|result| {
+                let Some(record) = result.as_object() else {
+                    return result.clone();
+                };
+                let mut result_out = serde_json::Map::with_capacity(record.len());
+                for (key, field) in record {
+                    if key == "messages" {
+                        let messages = field
+                            .as_array()
+                            .map(|messages| compact_subagent_messages(messages))
+                            .unwrap_or_default();
+                        result_out.insert(key.clone(), serde_json::Value::Array(messages));
+                    } else {
+                        result_out.insert(key.clone(), field.clone());
+                    }
+                }
+                serde_json::Value::Object(result_out)
+            })
+            .collect();
+        out.insert(key.clone(), serde_json::Value::Array(compacted));
+    }
+    serde_json::Value::Object(out)
+}
+
+/// One compact live transcript: assistant text and tool calls, plus short
+/// previews of tool results. Thinking, images and the child's own `details`
+/// never reach the card.
+fn compact_subagent_messages(messages: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for message in messages {
+        match message.get("role").and_then(serde_json::Value::as_str) {
+            Some("assistant") => {
+                let Some(blocks) = message.get("content").and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                let mut kept: Vec<serde_json::Value> = Vec::new();
+                for block in blocks {
+                    match block.get("type").and_then(serde_json::Value::as_str) {
+                        Some("text") => {
+                            let text = block
+                                .get("text")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if !text.is_empty() {
+                                kept.push(json!({
+                                    "type": "text",
+                                    "text": truncate_chars(text, LIVE_SUBAGENT_TEXT_CHARS),
+                                }));
+                            }
+                        }
+                        Some("toolCall") => {
+                            kept.push(json!({
+                                "type": "toolCall",
+                                "name": block.get("name").and_then(serde_json::Value::as_str).unwrap_or(""),
+                                "arguments": block.get("arguments").map(compact_json).unwrap_or(serde_json::Value::Null),
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                if !kept.is_empty() {
+                    out.push(json!({"role": "assistant", "content": kept}));
+                }
+            }
+            Some("toolResult") => {
+                let text = content_text(message.get("content"));
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                out.push(json!({
+                    "role": "toolResult",
+                    "toolName": message.get("toolName").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "content": [{
+                        "type": "text",
+                        "text": truncate_chars(text, LIVE_SUBAGENT_RESULT_CHARS),
+                    }],
+                }));
+            }
+            _ => {}
+        }
+    }
+    if out.len() > LIVE_SUBAGENT_MESSAGES {
+        out.drain(..out.len() - LIVE_SUBAGENT_MESSAGES);
+    }
+    out
+}
+
+fn content_text(content: Option<&serde_json::Value>) -> String {
+    match content {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Tool arguments only need their identifying fields (`command`, `path`, …) in
+/// the transcript; cap long strings and collections so write/edit payloads do
+/// not inflate every update.
+fn compact_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => {
+            serde_json::Value::String(truncate_chars(text, LIVE_SUBAGENT_ARGS_CHARS))
+        }
+        serde_json::Value::Array(items) => {
+            let mut out: Vec<serde_json::Value> = items.iter().take(8).map(compact_json).collect();
+            if items.len() > 8 {
+                out.push(serde_json::Value::String(format!(
+                    "… +{} more",
+                    items.len() - 8
+                )));
+            }
+            serde_json::Value::Array(out)
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), compact_json(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Keep only the last assistant message that carries text in every subagent
+/// result: the UI reads nothing else out of `messages`, while the full nested
+/// conversation can be megabytes per tool call. Works on a borrowed payload so
+/// the dropped messages are never cloned.
+fn shrink_subagent_payload(value: &serde_json::Value) -> serde_json::Value {
+    let Some(record) = value.as_object() else {
+        return value.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(record.len());
+    for (key, field) in record {
+        if key == "details" {
+            out.insert(key.clone(), shrink_subagent_details(field));
+        } else {
+            out.insert(key.clone(), field.clone());
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+fn shrink_subagent_details(details: &serde_json::Value) -> serde_json::Value {
+    let Some(record) = details.as_object() else {
+        return details.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(record.len());
+    for (key, field) in record {
+        if key != "results" {
+            out.insert(key.clone(), field.clone());
+            continue;
+        }
+        let Some(results) = field.as_array() else {
+            out.insert(key.clone(), field.clone());
+            continue;
+        };
+        let shrunk = results
+            .iter()
+            .map(|result| {
+                let Some(record) = result.as_object() else {
+                    return result.clone();
+                };
+                let mut result_out = serde_json::Map::with_capacity(record.len());
+                for (key, field) in record {
+                    if key == "messages" {
+                        let messages: Vec<serde_json::Value> = field
+                            .as_array()
+                            .and_then(|messages| last_assistant_with_text(messages))
+                            .into_iter()
+                            .collect();
+                        result_out.insert(key.clone(), serde_json::Value::Array(messages));
+                    } else {
+                        result_out.insert(key.clone(), field.clone());
+                    }
+                }
+                serde_json::Value::Object(result_out)
+            })
+            .collect();
+        out.insert(key.clone(), serde_json::Value::Array(shrunk));
+    }
+    serde_json::Value::Object(out)
+}
+
+fn last_assistant_with_text(messages: &[serde_json::Value]) -> Option<serde_json::Value> {
+    let index = messages.iter().rposition(|message| {
+        if message.get("role").and_then(serde_json::Value::as_str) != Some("assistant") {
+            return false;
+        }
+        match message.get("content") {
+            Some(serde_json::Value::String(text)) => !text.is_empty(),
+            Some(serde_json::Value::Array(blocks)) => blocks.iter().any(|block| {
+                block.get("type").and_then(serde_json::Value::as_str) == Some("text")
+                    && block
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or(false, |text| !text.is_empty())
+            }),
+            _ => false,
+        }
+    })?;
+    Some(messages[index].clone())
 }
 
 /// Build a display transcript from agent messages, preserving structured
@@ -309,10 +529,11 @@ fn build_display_transcript_inner(
                 })
                 .collect();
             image_cache::spill_blocks(&mut images);
-            let mut details = details.clone();
-            if tool_name == "subagent" {
-                shrink_subagent_details(&mut details);
-            }
+            let details = if tool_name == "subagent" {
+                shrink_subagent_details(details)
+            } else {
+                details.clone()
+            };
             tool_results.insert(
                 tool_call_id.clone(),
                 ToolResultEntry {
@@ -650,6 +871,83 @@ mod tests {
         assert_eq!(files[0]["inlined"], true);
         assert_eq!(files[1]["size"], 99);
         assert_eq!(files[1]["inlined"], false);
+    }
+
+    #[test]
+    fn compact_subagent_update_keeps_a_bounded_transcript_tail() {
+        let messages: Vec<serde_json::Value> = (0..40)
+            .map(|index| {
+                if index % 2 == 0 {
+                    json!({
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": format!("note {index} {}", "x".repeat(1000))},
+                            {"type": "thinking", "thinking": "secret reasoning"},
+                            {"type": "toolCall", "id": format!("c{index}"), "name": "read", "arguments": {"path": format!("/tmp/f{index}"), "content": "y".repeat(2000)}},
+                        ],
+                    })
+                } else {
+                    json!({
+                        "role": "toolResult",
+                        "toolCallId": format!("c{}", index - 1),
+                        "toolName": "read",
+                        "content": [{"type": "text", "text": format!("result {index} {}", "z".repeat(2000))}],
+                        "details": {"huge": "q".repeat(5000)},
+                    })
+                }
+            })
+            .collect();
+        let partial = json!({
+            "content": [{"type": "text", "text": "Parallel: 1/1 done"}],
+            "details": {
+                "mode": "parallel",
+                "results": [{
+                    "agent": "general",
+                    "task": "audit",
+                    "exitCode": 0,
+                    "stopReason": "toolUse",
+                    "messages": messages,
+                }],
+            },
+        });
+
+        let compact = compact_subagent_payload(&partial);
+        let text = compact.to_string();
+        assert!(!text.contains("secret reasoning"), "thinking must be dropped");
+        assert!(!text.contains("huge"), "nested tool details must be dropped");
+        let kept = compact["details"]["results"][0]["messages"]
+            .as_array()
+            .unwrap();
+        assert_eq!(kept.len(), LIVE_SUBAGENT_MESSAGES);
+        assert!(
+            text.contains("note 38") && text.contains("result 39"),
+            "the tail of the run must survive: {text}"
+        );
+        for message in kept {
+            if message["role"] == "assistant" {
+                for block in message["content"].as_array().unwrap() {
+                    match block["type"].as_str().unwrap() {
+                        "text" => assert!(
+                            block["text"].as_str().unwrap().chars().count()
+                                <= LIVE_SUBAGENT_TEXT_CHARS + 1
+                        ),
+                        "toolCall" => {
+                            assert_eq!(block["name"], "read");
+                            assert!(
+                                block["arguments"]["path"].as_str().unwrap().chars().count()
+                                    <= LIVE_SUBAGENT_ARGS_CHARS + 1
+                            );
+                        }
+                        other => panic!("unexpected block {other}"),
+                    }
+                }
+            } else {
+                assert_eq!(message["role"], "toolResult");
+                let result = message["content"][0]["text"].as_str().unwrap();
+                assert!(result.chars().count() <= LIVE_SUBAGENT_RESULT_CHARS + 1);
+            }
+        }
+        assert_eq!(compact["content"][0]["text"], "Parallel: 1/1 done");
     }
 
     #[test]

@@ -1267,7 +1267,11 @@ fn render_tool_card(
     let running = call.status == Some(ToolStatus::Running);
     let pending = call.status.is_none();
     let subagent_data = if name == "subagent" {
-        Some(subagent_items(parsed_args.as_ref(), call.details.as_ref()))
+        Some(subagent_items(
+            parsed_args.as_ref(),
+            call.details.as_ref(),
+            running || pending,
+        ))
     } else {
         None
     };
@@ -2103,7 +2107,50 @@ fn render_tool_card(
                                 .child(item.error.clone()),
                         );
                     }
-                    if !item.final_output.is_empty() {
+                    let live_lines = if item_running {
+                        subagent_lines(&item.transcript)
+                    } else {
+                        Vec::new()
+                    };
+                    if !live_lines.is_empty() {
+                        // Running subagents stream their own steps: keep the
+                        // tail visible so the card shows what the child is doing
+                        // instead of only the last finished answer.
+                        let mut log = v_flex()
+                            .id(SharedString::from(format!("subagent-live-{key}-{index}")))
+                            .w_full()
+                            .max_h(px(176.))
+                            .overflow_y_scroll()
+                            .gap_1()
+                            .pt_1();
+                        for line in live_lines {
+                            let row = match line.kind {
+                                SubagentLineKind::Assistant => div()
+                                    .w_full()
+                                    .text_size(px(11.))
+                                    .line_height(px(17.))
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_normal()
+                                    .child(crate::ui::ellipsize(&line.text, 600)),
+                                SubagentLineKind::ToolCall => div()
+                                    .w_full()
+                                    .truncate()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(theme.foreground.opacity(0.6))
+                                    .child(format!("→ {}", line.text)),
+                                SubagentLineKind::ToolResult => div()
+                                    .w_full()
+                                    .text_size(px(10.5))
+                                    .line_height(px(16.))
+                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .whitespace_normal()
+                                    .child(crate::ui::ellipsize(&line.text, 260)),
+                            };
+                            log = log.child(row);
+                        }
+                        item_col = item_col.child(log);
+                    } else if !item.final_output.is_empty() {
                         item_col = item_col.child(
                             div()
                                 .id(SharedString::from(format!("subagent-out-{key}-{index}")))
@@ -2242,9 +2289,14 @@ struct SubagentItem {
     running: bool,
     step: Option<u64>,
     usage: Option<SubagentUsage>,
+    transcript: Vec<Value>,
 }
 
-fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<SubagentItem>) {
+fn subagent_items(
+    parsed_args: &Value,
+    details: Option<&Value>,
+    call_active: bool,
+) -> (String, Vec<SubagentItem>) {
     let args_record = as_record(parsed_args);
     let details_record = details.and_then(as_record);
     let mode = details_record
@@ -2280,7 +2332,7 @@ fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<
                     output: usage.get("output").and_then(Value::as_u64),
                     cost: usage.get("cost").and_then(Value::as_f64),
                 });
-            let running = exit_code == -1;
+            let running = call_active && subagent_result_running(exit_code, &stop);
             let failed = !running
                 && (exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted");
             items.push(SubagentItem {
@@ -2292,6 +2344,11 @@ fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<
                 running,
                 step: result.get("step").and_then(Value::as_u64),
                 usage,
+                transcript: result
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
             });
         }
     }
@@ -2319,13 +2376,137 @@ fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<
                 final_output: String::new(),
                 error: String::new(),
                 failed: false,
-                running: true,
+                running: call_active,
                 step: None,
                 usage: None,
+                transcript: Vec::new(),
             });
         }
     }
     (mode, items)
+}
+
+/// Whether one `details.results[]` entry is still running: `exitCode = -1` is
+/// the upstream placeholder, and a live progress snapshot keeps the last
+/// assistant step's non-terminal reason (`toolUse`) until the final answer.
+pub(crate) fn subagent_result_running(exit_code: i64, stop: &str) -> bool {
+    exit_code == -1 || matches!(stop, "" | "toolUse" | "pending")
+}
+
+/// One row of a subagent's compact live transcript.
+pub(crate) struct SubagentLine {
+    pub kind: SubagentLineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentLineKind {
+    Assistant,
+    ToolCall,
+    ToolResult,
+}
+
+/// Compact transcript entries (`details.results[].messages`) → renderable rows.
+pub(crate) fn subagent_lines(messages: &[Value]) -> Vec<SubagentLine> {
+    let mut lines = Vec::new();
+    for message in messages {
+        match message.get("role").and_then(Value::as_str) {
+            Some("assistant") => {
+                let Some(blocks) = message.get("content").and_then(Value::as_array) else {
+                    continue;
+                };
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            let text = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if !text.is_empty() {
+                                lines.push(SubagentLine {
+                                    kind: SubagentLineKind::Assistant,
+                                    text: text.to_string(),
+                                });
+                            }
+                        }
+                        Some("toolCall") => {
+                            if let Some(text) = subagent_tool_line(block) {
+                                lines.push(SubagentLine {
+                                    kind: SubagentLineKind::ToolCall,
+                                    text,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("toolResult") => {
+                let text = match message.get("content") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Array(blocks)) => blocks
+                        .iter()
+                        .filter_map(|block| block.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let tool = message
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                lines.push(SubagentLine {
+                    kind: SubagentLineKind::ToolResult,
+                    text: if tool.is_empty() {
+                        text.to_string()
+                    } else {
+                        format!("{tool}: {text}")
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// `→ name summary` for one toolCall block.
+pub(crate) fn subagent_tool_line(block: &Value) -> Option<String> {
+    let name = block.get("name").and_then(Value::as_str)?;
+    let summary = block
+        .get("arguments")
+        .map(|args| summarize_parsed(name, args))
+        .unwrap_or_default();
+    Some(if summary.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {summary}")
+    })
+}
+
+/// Whether a compact transcript carries process steps beyond a single final
+/// assistant answer (used to decide between a transcript and plain output).
+pub(crate) fn has_subagent_steps(messages: &[Value]) -> bool {
+    if messages.len() > 1 {
+        return true;
+    }
+    messages.iter().any(|message| {
+        message.get("role").and_then(Value::as_str) == Some("toolResult")
+            || message
+                .get("content")
+                .and_then(Value::as_array)
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .any(|block| block.get("type").and_then(Value::as_str) == Some("toolCall"))
+                })
+                .unwrap_or(false)
+    })
 }
 
 fn format_usage(usage: &SubagentUsage) -> String {

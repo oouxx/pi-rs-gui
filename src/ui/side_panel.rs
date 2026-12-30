@@ -23,7 +23,9 @@ use crate::chat_model::{Block, ToolStatus};
 use crate::chat_store::ChatStore;
 use crate::i18n::{t, tf};
 use crate::service;
-use crate::ui::message::render_diff;
+use crate::ui::message::{
+    has_subagent_steps, render_diff, subagent_result_running, subagent_tool_line,
+};
 
 #[derive(Clone, Debug)]
 pub enum SidePanelEvent {
@@ -103,6 +105,10 @@ struct SubagentRun {
     error: String,
     failed: bool,
     running: bool,
+    /// The whole tool call is still in flight (its toolResult is not on disk yet).
+    call_running: bool,
+    /// Compact live transcript from the latest `tool_execution_update`.
+    transcript: Vec<Value>,
 }
 
 pub struct SidePanel {
@@ -676,12 +682,24 @@ impl SidePanel {
                 );
             card = card.child(head);
             if open {
-                let text = if !run.error.is_empty() {
-                    run.error.clone()
-                } else {
-                    run.output.clone()
-                };
-                if !text.is_empty() {
+                let key = format!("{}#{}", run.call_id, run.result);
+                let has_loaded = self
+                    .subagent_messages
+                    .as_ref()
+                    .is_some_and(|(loaded, _)| *loaded == key);
+                let live = has_subagent_steps(&run.transcript);
+                if !run.error.is_empty() {
+                    card = card.child(
+                        div()
+                            .w_full()
+                            .pl(px(22.))
+                            .pr(px(2.))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(theme.danger)
+                            .child(run.error.clone()),
+                    );
+                } else if !has_loaded && !live && !run.output.is_empty() {
                     card = card.child(
                         div()
                             .w_full()
@@ -690,10 +708,9 @@ impl SidePanel {
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .text_color(theme.foreground.opacity(0.9))
-                            .child(text),
+                            .child(run.output.clone()),
                     );
                 }
-                let key = format!("{}#{}", run.call_id, run.result);
                 let loaded = self
                     .subagent_messages
                     .as_ref()
@@ -702,32 +719,39 @@ impl SidePanel {
                     Some((_, messages)) => {
                         card = card.child(render_subagent_messages(messages, theme));
                     }
-                    None if !run.call_id.is_empty() && !run.running => {
-                        let call_id = run.call_id.clone();
-                        let index = run.result;
-                        let loading = self.subagent_loading.as_deref() == Some(key.as_str());
-                        card = card.child(
-                            h_flex().pl(px(22.)).pt(px(2.)).child(
-                                Button::new(SharedString::from(format!("subagent-full-{key}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .disabled(loading)
-                                    .label(if loading {
-                                        t("side.loading")
-                                    } else {
-                                        t("side.subagentConversation")
-                                    })
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.load_subagent_messages(
-                                            call_id.clone(),
-                                            index,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                        );
+                    None => {
+                        // While the call is running its result is not in the
+                        // session file yet; draw the compact live transcript
+                        // shipped with the update instead.
+                        if live {
+                            card = card.child(render_subagent_messages(&run.transcript, theme));
+                        }
+                        if !run.call_id.is_empty() && !run.call_running {
+                            let call_id = run.call_id.clone();
+                            let index = run.result;
+                            let loading = self.subagent_loading.as_deref() == Some(key.as_str());
+                            card = card.child(
+                                h_flex().pl(px(22.)).pt(px(2.)).child(
+                                    Button::new(SharedString::from(format!("subagent-full-{key}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(loading)
+                                        .label(if loading {
+                                            t("side.loading")
+                                        } else {
+                                            t("side.subagentConversation")
+                                        })
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.load_subagent_messages(
+                                                call_id.clone(),
+                                                index,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                            );
+                        }
                     }
-                    None => {}
                 }
             }
             body = body.child(card);
@@ -736,11 +760,53 @@ impl SidePanel {
     }
 }
 
-/// A subagent's own conversation: one line per message, text only.
+/// A subagent's own conversation: label + text per message, tool calls inline.
 fn render_subagent_messages(messages: &[Value], theme: &Theme) -> AnyElement {
     let mut list = v_flex().w_full().pl(px(22.)).pt(px(2.)).gap_1();
     for message in messages.iter().take(200) {
         let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        let (label, color) = match role {
+            "user" => (t("side.subagentYou"), theme.muted_foreground),
+            "assistant" => (t("side.subagentAgent"), theme.foreground),
+            "toolResult" => (t("side.subagentTool"), theme.muted_foreground),
+            other => (other.to_string(), theme.muted_foreground),
+        };
+        if role == "assistant" {
+            let Some(blocks) = message.get("content").and_then(Value::as_array) else {
+                continue;
+            };
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = block
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if text.is_empty() {
+                            continue;
+                        }
+                        list = list.child(subagent_text_row(&label, color, text));
+                    }
+                    Some("toolCall") => {
+                        let Some(line) = subagent_tool_line(block) else {
+                            continue;
+                        };
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child(format!("→ {line}")),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
         let text = match message.get("content") {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Array(blocks)) => blocks
@@ -754,29 +820,30 @@ fn render_subagent_messages(messages: &[Value], theme: &Theme) -> AnyElement {
         if text.is_empty() {
             continue;
         }
-        let (label, color) = match role {
-            "user" => (t("side.subagentYou"), theme.muted_foreground),
-            "assistant" => (t("side.subagentAgent"), theme.foreground),
-            "toolResult" => (t("side.subagentTool"), theme.muted_foreground),
-            other => (other.to_string(), theme.muted_foreground),
-        };
-        list = list.child(
-            v_flex().w_full().gap_0p5().child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(color.opacity(0.7))
-                    .child(label),
-            ).child(
-                div()
-                    .w_full()
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .text_color(color)
-                    .child(crate::ui::ellipsize(text, 2000)),
-            ),
-        );
+        list = list.child(subagent_text_row(&label, color, text));
     }
     list.into_any_element()
+}
+
+fn subagent_text_row(label: &str, color: gpui::Hsla, text: &str) -> AnyElement {
+    v_flex()
+        .w_full()
+        .gap_0p5()
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(color.opacity(0.7))
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(px(11.5))
+                .line_height(px(17.))
+                .text_color(color)
+                .child(crate::ui::ellipsize(text, 2000)),
+        )
+        .into_any_element()
 }
 
 /// `details.results[]` of a subagent tool call → one run per subagent.
@@ -784,10 +851,6 @@ fn subagent_runs(call_id: &str, details: &Value, call_running: bool) -> Vec<Suba
     let Some(results) = details.get("results").and_then(Value::as_array) else {
         return vec![];
     };
-    let mode = details
-        .get("mode")
-        .and_then(Value::as_str)
-        .unwrap_or("single");
     results
         .iter()
         .enumerate()
@@ -806,10 +869,14 @@ fn subagent_runs(call_id: &str, details: &Value, call_running: bool) -> Vec<Suba
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let running = exit_code == -1
-                || (call_running && mode != "parallel" && result_index + 1 == results.len());
+            let running = call_running && subagent_result_running(exit_code, stop);
             let failed = !running
                 && (exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted");
+            let transcript = record
+                .get("messages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             Some(SubagentRun {
                 call_id: call_id.to_string(),
                 result: result_index,
@@ -831,6 +898,8 @@ fn subagent_runs(call_id: &str, details: &Value, call_running: bool) -> Vec<Suba
                 error,
                 failed,
                 running,
+                call_running,
+                transcript,
             })
         })
         .collect()
