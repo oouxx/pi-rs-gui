@@ -1184,9 +1184,14 @@ impl ChatStore {
                     .get("tool_name")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let partial = data
-                    .get("partial_result")
-                    .map(|value| tool_result_payload(value).0);
+                let (partial, details, images) = match data.get("partial_result") {
+                    Some(value) => {
+                        let (text, details, images) = tool_result_payload(value);
+                        (Some(text), details, images)
+                    }
+                    None => (None, None, vec![]),
+                };
+                let has_details = details.is_some();
                 apply_tool_execution(
                     &mut self.messages,
                     &ToolExecutionEvent {
@@ -1196,10 +1201,13 @@ impl ChatStore {
                         partial,
                         result: None,
                         is_error: false,
-                        details: None,
-                        images: vec![],
+                        details,
+                        images,
                     },
                 );
+                if has_details {
+                    self.transcript_revision = self.transcript_revision.wrapping_add(1);
+                }
                 cx.notify();
             }
             "tool_execution_end" => {

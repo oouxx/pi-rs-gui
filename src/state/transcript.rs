@@ -108,10 +108,18 @@ pub fn serialize_session_event(
             tool_name,
             partial_result,
             ..
-        } => (
-            "tool_execution_update".into(),
-            json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "partial_result": partial_result}),
-        ),
+        } => {
+            let mut partial = partial_result.clone();
+            if tool_name == "subagent" {
+                if let Some(details) = partial.get_mut("details") {
+                    shrink_subagent_details(details);
+                }
+            }
+            (
+                "tool_execution_update".into(),
+                json!({"tool_call_id": tool_call_id, "tool_name": tool_name, "partial_result": partial}),
+            )
+        }
         AgentSessionEvent::ToolExecutionEnd {
             tool_call_id,
             tool_name,

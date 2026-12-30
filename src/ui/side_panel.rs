@@ -13,12 +13,13 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use serde_json::Value;
 
 use crate::backend::Backend;
-use crate::chat_model::Block;
+use crate::chat_model::{Block, ToolStatus};
 use crate::chat_store::ChatStore;
 use crate::i18n::{t, tf};
 use crate::service;
@@ -101,6 +102,7 @@ struct SubagentRun {
     output: String,
     error: String,
     failed: bool,
+    running: bool,
 }
 
 pub struct SidePanel {
@@ -402,7 +404,11 @@ impl SidePanel {
                     continue;
                 };
                 let call_id = call.id.clone().unwrap_or_default();
-                runs.extend(subagent_runs(&call_id, &details));
+                runs.extend(subagent_runs(
+                    &call_id,
+                    &details,
+                    call.status == Some(ToolStatus::Running),
+                ));
             }
         }
         if let Some(open) = self.subagent_open {
@@ -622,7 +628,14 @@ impl SidePanel {
                     };
                     cx.notify();
                 }))
-                .child(
+                .child(if run.running {
+                    h_flex()
+                        .size(px(13.))
+                        .items_center()
+                        .justify_center()
+                        .child(Spinner::new().xsmall().color(theme.primary))
+                        .into_any_element()
+                } else {
                     Icon::new(if run.failed {
                         IconName::CircleX
                     } else {
@@ -633,8 +646,9 @@ impl SidePanel {
                         theme.danger
                     } else {
                         theme.muted_foreground
-                    }),
-                )
+                    })
+                    .into_any_element()
+                })
                 .child(
                     div()
                         .flex_shrink_0()
@@ -688,7 +702,7 @@ impl SidePanel {
                     Some((_, messages)) => {
                         card = card.child(render_subagent_messages(messages, theme));
                     }
-                    None if !run.call_id.is_empty() => {
+                    None if !run.call_id.is_empty() && !run.running => {
                         let call_id = run.call_id.clone();
                         let index = run.result;
                         let loading = self.subagent_loading.as_deref() == Some(key.as_str());
@@ -766,10 +780,14 @@ fn render_subagent_messages(messages: &[Value], theme: &Theme) -> AnyElement {
 }
 
 /// `details.results[]` of a subagent tool call → one run per subagent.
-fn subagent_runs(call_id: &str, details: &Value) -> Vec<SubagentRun> {
+fn subagent_runs(call_id: &str, details: &Value, call_running: bool) -> Vec<SubagentRun> {
     let Some(results) = details.get("results").and_then(Value::as_array) else {
         return vec![];
     };
+    let mode = details
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("single");
     results
         .iter()
         .enumerate()
@@ -788,8 +806,10 @@ fn subagent_runs(call_id: &str, details: &Value) -> Vec<SubagentRun> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let failed =
-                exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted";
+            let running = exit_code == -1
+                || (call_running && mode != "parallel" && result_index + 1 == results.len());
+            let failed = !running
+                && (exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted");
             Some(SubagentRun {
                 call_id: call_id.to_string(),
                 result: result_index,
@@ -810,6 +830,7 @@ fn subagent_runs(call_id: &str, details: &Value) -> Vec<SubagentRun> {
                     .unwrap_or_default(),
                 error,
                 failed,
+                running,
             })
         })
         .collect()

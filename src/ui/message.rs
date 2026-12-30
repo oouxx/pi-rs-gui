@@ -2022,6 +2022,7 @@ fn render_tool_card(
                 }
             }
             "subagent" => {
+                let mode = subagent_mode.unwrap_or("single");
                 let items = subagent_data
                     .as_ref()
                     .map(|(_, items)| items.as_slice())
@@ -2035,10 +2036,16 @@ fn render_tool_card(
                             .child(t("tool.noDetails")),
                     );
                 }
+                let active_index = if running && matches!(mode, "single" | "chain") {
+                    items.len().checked_sub(1)
+                } else {
+                    None
+                };
                 for (index, item) in items.iter().enumerate() {
+                    let item_running = item.running || active_index == Some(index);
                     let failed = item.failed || (eff_error && index + 1 == items.len());
                     let mut status_el = h_flex().flex_shrink_0().pt(px(2.));
-                    if running {
+                    if item_running {
                         status_el = status_el.child(Spinner::new().xsmall().color(theme.primary));
                     } else if failed {
                         status_el = status_el.child(
@@ -2232,6 +2239,7 @@ struct SubagentItem {
     final_output: String,
     error: String,
     failed: bool,
+    running: bool,
     step: Option<u64>,
     usage: Option<SubagentUsage>,
 }
@@ -2272,14 +2280,16 @@ fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<
                     output: usage.get("output").and_then(Value::as_u64),
                     cost: usage.get("cost").and_then(Value::as_f64),
                 });
-            let failed =
-                exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted";
+            let running = exit_code == -1;
+            let failed = !running
+                && (exit_code != 0 || !error.is_empty() || stop == "error" || stop == "aborted");
             items.push(SubagentItem {
                 agent: str_field(result, "agent"),
                 task: str_field(result, "task"),
                 final_output: final_assistant_text(result.get("messages")),
                 error,
                 failed,
+                running,
                 step: result.get("step").and_then(Value::as_u64),
                 usage,
             });
@@ -2309,6 +2319,7 @@ fn subagent_items(parsed_args: &Value, details: Option<&Value>) -> (String, Vec<
                 final_output: String::new(),
                 error: String::new(),
                 failed: false,
+                running: true,
                 step: None,
                 usage: None,
             });

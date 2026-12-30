@@ -567,24 +567,32 @@ pub fn apply_tool_execution(messages: &mut [DisplayMessage], event: &ToolExecuti
     match event.phase {
         "start" => block.status = Some(ToolStatus::Running),
         "update" => {
-            let partial = event.partial.as_deref().unwrap_or("");
-            if !partial.is_empty() {
-                let mut merged = match block.result.take() {
-                    Some(previous) if partial.starts_with(&previous) => partial.to_string(),
-                    Some(mut previous) => {
-                        previous.push_str(partial);
-                        previous
+            if let Some(details) = event.details.clone() {
+                block.details = Some(details);
+                block.result = event.partial.clone();
+            } else {
+                let partial = event.partial.as_deref().unwrap_or("");
+                if !partial.is_empty() {
+                    let mut merged = match block.result.take() {
+                        Some(previous) if partial.starts_with(&previous) => partial.to_string(),
+                        Some(mut previous) => {
+                            previous.push_str(partial);
+                            previous
+                        }
+                        None => partial.to_string(),
+                    };
+                    if merged.len() > MAX_STREAMED_RESULT_CHARS {
+                        let chars = merged.chars().count();
+                        if chars > MAX_STREAMED_RESULT_CHARS {
+                            let skip = chars - MAX_STREAMED_RESULT_CHARS;
+                            merged = merged.chars().skip(skip).collect();
+                        }
                     }
-                    None => partial.to_string(),
-                };
-                if merged.len() > MAX_STREAMED_RESULT_CHARS {
-                    let chars = merged.chars().count();
-                    if chars > MAX_STREAMED_RESULT_CHARS {
-                        let skip = chars - MAX_STREAMED_RESULT_CHARS;
-                        merged = merged.chars().skip(skip).collect();
-                    }
+                    block.result = Some(merged);
                 }
-                block.result = Some(merged);
+            }
+            if !event.images.is_empty() {
+                block.images = event.images.clone();
             }
         }
         "end" => {
