@@ -110,7 +110,6 @@ pub struct ModelOption {
     pub provider_id: String,
     pub model_id: String,
     pub label: String,
-    pub available: bool,
     pub supported_thinking_levels: Vec<String>,
     pub supports_images: Option<bool>,
     pub max_images_per_message: Option<u32>,
@@ -126,7 +125,6 @@ impl ModelOption {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string(),
-            available: json_bool(value, "available"),
             supported_thinking_levels: value
                 .get("supportedThinkingLevels")
                 .and_then(Value::as_array)
@@ -197,7 +195,6 @@ pub struct SessionUsage {
     pub total_tokens: u64,
     pub context_window: u64,
     pub percentage: f64,
-    pub formatted: String,
 }
 
 impl SessionUsage {
@@ -206,11 +203,6 @@ impl SessionUsage {
             total_tokens: json_u64(value, "totalTokens"),
             context_window: json_u64(value, "contextWindow"),
             percentage: json_f64(value, "percentage"),
-            formatted: value
-                .get("formatted")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
         })
     }
 }

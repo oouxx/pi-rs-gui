@@ -8,7 +8,8 @@ use serde_json::json;
 
 use crate::state::actor::SessionCommand;
 use crate::state::error::AppError;
-use crate::state::{attachments, mcp, model, providers, session};
+use crate::state::{attachments, config_watch, mcp, model, providers, session};
+use pi_coding_agent::core::model_registry::ModelRegistry;
 use crate::state::{DesktopState, Store};
 
 // ── Core ──
@@ -176,17 +177,16 @@ pub async fn abort_session(store: &Arc<Store>, session_id: String) -> Result<Des
 
 // ── Model ──
 
-pub async fn get_default_model(store: &Arc<Store>) -> Result<serde_json::Value, AppError> {
-    let state = store.state.lock().await;
-    Ok(model::get_default_model(&state))
-}
-
-pub async fn get_models() -> Result<serde_json::Value, AppError> {
+fn builtin_registry() -> (ModelRegistry, Vec<String>, std::collections::HashSet<String>) {
     pi_ai::providers::register_builtins::register_built_in_api_providers();
-    use pi_coding_agent::core::model_registry::ModelRegistry;
     let registry = ModelRegistry::new(ModelRegistry::builtin_models_list());
     let providers = registry.get_providers();
     let authed = providers::providers_with_auth(&providers);
+    (registry, providers, authed)
+}
+
+pub async fn get_models() -> Result<serde_json::Value, AppError> {
+    let (registry, providers, authed) = builtin_registry();
     let mut models = Vec::new();
     for pid in &providers {
         let has_auth = authed.contains(pid);
@@ -216,12 +216,8 @@ pub async fn get_models() -> Result<serde_json::Value, AppError> {
 }
 
 pub async fn get_providers() -> Result<serde_json::Value, AppError> {
-    pi_ai::providers::register_builtins::register_built_in_api_providers();
-    use pi_coding_agent::core::model_registry::ModelRegistry;
     use pi_coding_agent::core::provider_display_names::BUILT_IN_PROVIDER_DISPLAY_NAMES;
-    let registry = ModelRegistry::new(ModelRegistry::builtin_models_list());
-    let providers = registry.get_providers();
-    let authed = providers::providers_with_auth(&providers);
+    let (_, providers, authed) = builtin_registry();
     let mut provider_list = Vec::new();
     for pid in &providers {
         let has_auth = authed.contains(pid);
@@ -250,7 +246,7 @@ pub async fn set_default_model(
     provider: String,
     model_id: String,
 ) -> Result<DesktopState, AppError> {
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
     Ok(store
         .mutate(|s| model::set_default_model(s, &provider, &model_id))
         .await)
@@ -260,7 +256,7 @@ pub async fn set_default_thinking_level(
     store: &Arc<Store>,
     thinking_level: String,
 ) -> Result<DesktopState, AppError> {
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
     Ok(store
         .mutate(|s| model::set_default_thinking_level(s, &thinking_level))
         .await)
@@ -273,32 +269,6 @@ pub async fn set_provider_api_key(
 ) -> Result<DesktopState, AppError> {
     providers::set_provider_api_key(&provider_id, &api_key)?;
     Ok(store.state.lock().await.clone())
-}
-
-pub async fn logout_provider(
-    store: &Arc<Store>,
-    provider_id: String,
-) -> Result<DesktopState, AppError> {
-    providers::clear_provider_auth(&provider_id);
-    Ok(store.mutate(|_s| {}).await)
-}
-
-pub async fn set_custom_provider(
-    store: &Arc<Store>,
-    config: serde_json::Value,
-) -> Result<DesktopState, AppError> {
-    crate::state::config_watch::note_own_write("models.json");
-    providers::set_custom_provider(&config)?;
-    Ok(store.mutate(|_s| {}).await)
-}
-
-pub async fn delete_custom_provider(
-    store: &Arc<Store>,
-    provider_id: String,
-) -> Result<DesktopState, AppError> {
-    crate::state::config_watch::note_own_write("models.json");
-    providers::delete_custom_provider(&provider_id)?;
-    Ok(store.mutate(|_s| {}).await)
 }
 
 // ── Transcript ──
@@ -357,15 +327,6 @@ pub async fn list_custom_providers() -> Result<Vec<serde_json::Value>, AppError>
     Ok(providers::list_custom_providers())
 }
 
-pub async fn get_custom_provider(provider_id: String) -> Result<serde_json::Value, AppError> {
-    providers::get_custom_provider(&provider_id)
-        .ok_or_else(|| AppError::not_found(format!("provider '{provider_id}' not found")))
-}
-
-pub async fn has_provider_auth(provider_id: String) -> Result<bool, AppError> {
-    Ok(providers::has_provider_auth(&provider_id))
-}
-
 // ── Resources dirs ──
 
 pub async fn get_agent_dir() -> Result<String, AppError> {
@@ -381,24 +342,10 @@ pub async fn list_skills(cwd: Option<String>) -> Result<Vec<serde_json::Value>, 
     Ok(crate::state::skills::list_skills(&cwd))
 }
 
-pub async fn get_skill(
-    cwd: Option<String>,
-    name: String,
-) -> Result<serde_json::Value, AppError> {
-    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::skills::get_skill(&cwd, &name)
-        .ok_or_else(|| AppError::not_found(format!("skill '{name}' not found")))
-}
-
 // ── Extensions ──
 
 pub async fn list_extensions() -> Result<Vec<serde_json::Value>, AppError> {
     Ok(crate::state::extensions::list_extensions())
-}
-
-pub async fn get_extension(name: String) -> Result<serde_json::Value, AppError> {
-    crate::state::extensions::get_extension(&name)
-        .ok_or_else(|| AppError::not_found(format!("extension '{name}' not found")))
 }
 
 pub async fn get_extension_settings() -> Result<serde_json::Value, AppError> {
@@ -411,14 +358,11 @@ pub async fn set_web_extension_config(
     fetch: crate::state::extensions::WebFetchInput,
 ) -> Result<serde_json::Value, AppError> {
     // Two set_global calls persist webSearch and webFetch separately.
-    crate::state::config_watch::note_own_write("settings.json");
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
+    config_watch::note_own_write(config_watch::SETTINGS);
     let mut out = crate::state::extensions::set_web_extension_config(search, fetch)?;
     let restart = store.restart_selected_actor().await;
-    out["applied"] = serde_json::json!(restart.is_ok());
-    if let Err(error) = restart {
-        out["warning"] = serde_json::json!(error);
-    }
+    apply_restart(&mut out, restart);
     Ok(out)
 }
 
@@ -445,7 +389,7 @@ pub async fn set_general_setting(
     key: String,
     value: serde_json::Value,
 ) -> Result<serde_json::Value, AppError> {
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
     crate::state::settings::set_general_setting(&key, value)?;
     if key == "steeringMode" || key == "followUpMode" {
         store.sync_queue_modes().await;
@@ -511,6 +455,14 @@ where
         .map_err(|error| AppError::new("blocking", error.to_string()))?
 }
 
+/// Attach the actor-restart outcome to a settings payload.
+fn apply_restart(payload: &mut serde_json::Value, restart: Result<(), String>) {
+    payload["applied"] = json!(restart.is_ok());
+    if let Err(error) = restart {
+        payload["warning"] = json!(error);
+    }
+}
+
 // ── Terminal ──
 
 pub async fn terminal_start(store: &Arc<Store>, cwd: Option<String>) -> Result<String, AppError> {
@@ -562,7 +514,7 @@ pub async fn set_session_model(
     model_id: String,
 ) -> Result<DesktopState, AppError> {
     // `set_session_model` persists the new default model into settings.json.
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
     store
         .set_session_model(&provider, &model_id)
         .await
@@ -712,23 +664,11 @@ pub async fn import_session(
         .map_err(AppError::from)
 }
 
-pub async fn reload_session(store: &Arc<Store>) -> Result<(), AppError> {
-    store.reload_session().await.map_err(AppError::from)
-}
-
 // ── Project trust (/trust) ──
 
 pub async fn get_project_trust(cwd: Option<String>) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
     Ok(crate::state::trust::get_project_trust(&cwd))
-}
-
-pub async fn set_project_trust(
-    cwd: Option<String>,
-    decision: Option<bool>,
-) -> Result<serde_json::Value, AppError> {
-    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    Ok(crate::state::trust::set_project_trust(&cwd, decision))
 }
 
 // ── MCP servers ──
@@ -750,7 +690,7 @@ pub async fn save_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::config_watch::note_own_write("mcp.json");
+    config_watch::note_own_write(config_watch::MCP);
     mcp::save_server(&name, &config, scope.as_deref().unwrap_or("global"), &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -761,7 +701,7 @@ pub async fn delete_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::config_watch::note_own_write("mcp.json");
+    config_watch::note_own_write(config_watch::MCP);
     mcp::delete_server(&name, &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -774,7 +714,7 @@ pub async fn update_mcp_server(
     cwd: Option<String>,
 ) -> Result<serde_json::Value, AppError> {
     let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::config_watch::note_own_write("mcp.json");
+    config_watch::note_own_write(config_watch::MCP);
     mcp::update_server(&name, enabled, exposure.as_deref(), &cwd)?;
     apply_mcp_change(store, &cwd).await
 }
@@ -807,10 +747,7 @@ async fn apply_mcp_change(
     let restart = store.restart_selected_actor().await;
     let runtime = store.mcp_snapshot().await;
     let mut payload = mcp::list_servers(cwd, &runtime);
-    payload["applied"] = json!(restart.is_ok());
-    if let Err(error) = restart {
-        payload["warning"] = json!(error);
-    }
+    apply_restart(&mut payload, restart);
     Ok(payload)
 }
 
@@ -836,11 +773,8 @@ pub async fn set_scoped_models(
     let state = store.state.lock().await;
     let mut out = json!({
         "patterns": state.global_model_settings.enabled_model_patterns,
-        "applied": restart.is_ok(),
     });
-    if let Err(error) = restart {
-        out["warning"] = json!(error);
-    }
+    apply_restart(&mut out, restart);
     Ok(out)
 }
 
@@ -878,11 +812,12 @@ pub async fn search_sessions(
             .collect()
     };
     let limit = limit.unwrap_or(50).clamp(1, 200);
-    tokio::task::spawn_blocking(move || {
-        crate::state::session::search_session_texts(&sessions, &query, limit)
+    blocking(move || {
+        Ok(crate::state::session::search_session_texts(
+            &sessions, &query, limit,
+        ))
     })
     .await
-    .map_err(|error| AppError::from(error.to_string()))
 }
 
 // ── Built-in extensions ──
@@ -892,13 +827,11 @@ pub async fn set_extension_enabled(
     name: String,
     enabled: bool,
 ) -> Result<serde_json::Value, AppError> {
-    crate::state::config_watch::note_own_write("settings.json");
+    config_watch::note_own_write(config_watch::SETTINGS);
     crate::state::extensions::set_extension_enabled(&name, enabled)?;
     let restart = store.restart_selected_actor().await;
-    let mut out = json!({ "applied": restart.is_ok() });
-    if let Err(error) = restart {
-        out["warning"] = json!(error);
-    }
+    let mut out = json!({});
+    apply_restart(&mut out, restart);
     Ok(out)
 }
 
@@ -938,19 +871,10 @@ pub async fn list_prompt_templates(store: &Arc<Store>) -> Result<Vec<serde_json:
     Ok(store.list_prompt_templates().await)
 }
 
-// ── In-app text preview ──
-
-pub async fn read_text_file(path: String, cwd: Option<String>) -> Result<String, AppError> {
-    let cwd = crate::state::cwd::resolve_session_cwd(cwd.as_deref());
-    crate::state::files::read_text_file(&path, &cwd)
-}
-
 // ── Image cache ──
 
 pub async fn get_image_cache_usage() -> Result<serde_json::Value, AppError> {
-    let (files, bytes) = tokio::task::spawn_blocking(crate::state::image_cache::usage)
-        .await
-        .map_err(|error| AppError::from(error.to_string()))?;
+    let (files, bytes) = blocking(|| Ok(crate::state::image_cache::usage())).await?;
     Ok(json!({
         "path": crate::state::image_cache::cache_dir().to_string_lossy(),
         "files": files,
@@ -959,8 +883,6 @@ pub async fn get_image_cache_usage() -> Result<serde_json::Value, AppError> {
 }
 
 pub async fn clear_image_cache() -> Result<serde_json::Value, AppError> {
-    let (removed, freed_bytes) = tokio::task::spawn_blocking(crate::state::image_cache::clear)
-        .await
-        .map_err(|error| AppError::from(error.to_string()))?;
+    let (removed, freed_bytes) = blocking(|| Ok(crate::state::image_cache::clear())).await?;
     Ok(json!({ "removed": removed, "freedBytes": freed_bytes }))
 }

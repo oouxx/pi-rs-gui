@@ -23,14 +23,6 @@ impl LanguagePreference {
             Self::Zh => "zh",
         }
     }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::System => t("settings.system"),
-            Self::En => t("settings.english"),
-            Self::Zh => t("settings.chinese"),
-        }
-    }
 }
 
 fn detect_system_language() -> Lang {

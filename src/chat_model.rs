@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+use crate::state::now_iso;
+
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn next_id(prefix: &str) -> String {
@@ -17,58 +19,9 @@ pub fn next_id(prefix: &str) -> String {
     format!("{prefix}-{seq}")
 }
 
-pub fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-// ── Thinking levels ─────────────────────────────────────────
-
-pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-pub fn is_thinking_level(value: &str) -> bool {
-    THINKING_LEVELS.contains(&value)
-}
-
-pub fn canonical_thinking_level(value: Option<&str>) -> &'static str {
-    let normalized = value.unwrap_or("").trim().to_lowercase();
-    match normalized.as_str() {
-        "none" | "" => "off",
-        other => THINKING_LEVELS
-            .iter()
-            .find(|level| **level == other)
-            .copied()
-            .unwrap_or("off"),
-    }
-}
-
-/// Levels the model supports (all levels when the list is empty), always
-/// including the current value.
-pub fn thinking_level_options(supported: Option<&Vec<Value>>, current: Option<&str>) -> Vec<&'static str> {
-    let mut allowed: Vec<&'static str> = supported
-        .map(|levels| {
-            levels
-                .iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| is_thinking_level(s))
-                .map(|s| THINKING_LEVELS.iter().find(|l| **l == s).copied().unwrap())
-                .collect()
-        })
-        .unwrap_or_default();
-    if allowed.is_empty() {
-        allowed.extend_from_slice(THINKING_LEVELS);
-    }
-    if let Some(current) = current.filter(|c| !c.trim().is_empty()) {
-        let canonical = canonical_thinking_level(Some(current));
-        if !allowed.contains(&canonical) {
-            allowed.push(canonical);
-        }
-    }
-    THINKING_LEVELS
-        .iter()
-        .filter(|level| allowed.contains(level))
-        .copied()
-        .collect()
-}
+pub use crate::state::model::{
+    canonical_thinking_level, thinking_level_options, THINKING_LEVELS,
+};
 
 // ── Content blocks ──────────────────────────────────────────
 
@@ -80,14 +33,6 @@ pub enum ToolStatus {
 }
 
 impl ToolStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Success => "success",
-            Self::Error => "error",
-        }
-    }
-
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
             "running" => Some(Self::Running),

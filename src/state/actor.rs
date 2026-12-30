@@ -127,9 +127,6 @@ pub enum SessionCommand {
         path: String,
         reply: oneshot::Sender<Result<String, String>>,
     },
-    Reload {
-        reply: oneshot::Sender<Result<(), String>>,
-    },
     /// Mirror the settings' queue modes into this live session.
     ///
     /// `steeringMode` / `followUpMode` live in settings.json and pi-rs only
@@ -396,10 +393,6 @@ impl SessionActor {
                     .map_err(|e| e.to_string());
                 let result = self.finish_swap(result).await;
                 let _ = reply.send(result);
-            }
-            SessionCommand::Reload { reply } => {
-                self.session.reload().await;
-                let _ = reply.send(Ok(()));
             }
             SessionCommand::SyncQueueModes {
                 steering,

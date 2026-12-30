@@ -50,7 +50,7 @@ pub fn get_general_settings() -> Value {
         let s = mgr.get_settings();
         json!({
             "defaultThinkingLevel": crate::state::model::canonical_thinking_level(
-                s.default_thinking_level.as_deref().unwrap_or("medium"),
+                Some(s.default_thinking_level.as_deref().unwrap_or("medium")),
             ),
             "compactionEnabled": mgr.get_compaction_enabled(),
             "compactionReserveTokens": mgr.get_compaction_reserve_tokens(),
@@ -92,7 +92,7 @@ pub fn set_general_setting(key: &str, value: Value) -> Result<(), String> {
                     .as_str()
                     .ok_or("defaultThinkingLevel must be a string")?;
                 mgr.set_default_thinking_level(&crate::state::model::canonical_thinking_level(
-                    level,
+                    Some(level),
                 ));
             }
             "compactionEnabled" => {

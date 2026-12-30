@@ -62,22 +62,6 @@ pub fn format_binding(binding: &str) -> Vec<String> {
         .collect()
 }
 
-/// Convert a stored binding (`Mod+Shift+P`) to a GPUI keystroke string
-/// (`secondary-shift-p`); used only for display/tests.
-pub fn to_gpui_keystroke(binding: &str) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for part in binding.split('+') {
-        match part {
-            "Mod" => parts.push("secondary".into()),
-            "Shift" => parts.push("shift".into()),
-            "Alt" => parts.push("alt".into()),
-            "Ctrl" | "Control" => parts.push("ctrl".into()),
-            other => parts.push(other.to_lowercase()),
-        }
-    }
-    Some(parts.join("-"))
-}
-
 fn normalize_key(key: &str) -> String {
     match key {
         " " => "Space".to_string(),

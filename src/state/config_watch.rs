@@ -16,7 +16,11 @@ use tokio::runtime::Handle;
 use super::store::Store;
 
 /// The files watched, named as the UI knows them.
-pub const FILES: &[&str] = &["ui-prefs.json", "settings.json", "models.json", "mcp.json"];
+pub const UI_PREFS: &str = "ui-prefs.json";
+pub const SETTINGS: &str = "settings.json";
+pub const MODELS: &str = "models.json";
+pub const MCP: &str = "mcp.json";
+pub const FILES: &[&str] = &[UI_PREFS, SETTINGS, MODELS, MCP];
 
 const INTERVAL: Duration = Duration::from_secs(2);
 

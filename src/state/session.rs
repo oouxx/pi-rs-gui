@@ -27,11 +27,8 @@ fn record_from_info(info: pi_coding_agent::core::session_manager::SessionInfo) -
         updated_at: info
             .modified
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        preview: String::new(),
         status: "idle".to_string(),
         session_file: Some(info.path.to_string_lossy().to_string()),
-        config: None,
-        thinking_level: None,
         cwd: (!info.cwd.is_empty()).then_some(info.cwd),
     }
 }
@@ -197,11 +194,8 @@ pub fn create_session_simple(state: &mut DesktopState, title: &str, cwd: Option<
             title.to_string()
         },
         updated_at: crate::state::now_iso(),
-        preview: String::new(),
         status: "idle".to_string(),
         session_file: None,
-        config: None,
-        thinking_level: None,
         cwd: Some(super::cwd::resolve_session_cwd(cwd)),
     });
     state.selected_session_id = id;

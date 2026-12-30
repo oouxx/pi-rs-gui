@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, EventEmitter, WeakEntity};
+use gpui::{Context, EventEmitter};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -15,8 +15,8 @@ use crate::chat_model::*;
 use crate::i18n::{t, tf};
 use crate::service;
 use crate::state::events::UiEvent;
+use crate::state::now_iso;
 use crate::state::types::{FrontendEvent, SessionRecord};
-use crate::state::Store;
 
 // ── Public data types ───────────────────────────────────────
 
@@ -27,8 +27,6 @@ pub struct SessionItem {
     pub updated_at: String,
     pub status: String,
     pub cwd: Option<String>,
-    pub preview: String,
-    pub unread: bool,
 }
 
 impl From<&SessionRecord> for SessionItem {
@@ -43,8 +41,6 @@ impl From<&SessionRecord> for SessionItem {
             updated_at: record.updated_at.clone(),
             status: record.status.clone(),
             cwd: record.cwd.clone(),
-            preview: record.preview.clone(),
-            unread: false,
         }
     }
 }
@@ -198,34 +194,6 @@ impl ChatStore {
         self.sidebar_revision = self.sidebar_revision.wrapping_add(1);
     }
 
-    /// Recompute which sessions are unread: a session with a stored read mark
-    /// whose newest activity is past it. The active session always reads the
-    /// newest activity, and a session seen for the first time starts read.
-    fn refresh_read_marks(&mut self) {
-        let active = self.active_session_id.clone().unwrap_or_default();
-        let mut marks = crate::prefs::read_marks();
-        if let Some(item) = self.sessions.iter().find(|s| s.id == active) {
-            if marks.get(&active).map(String::as_str) != Some(item.updated_at.as_str()) {
-                crate::prefs::set_read_mark(&active, &item.updated_at);
-                marks.insert(active.clone(), item.updated_at.clone());
-            }
-        }
-        for session in &mut self.sessions {
-            let known = match marks.get(&session.id) {
-                Some(mark) => mark,
-                None => {
-                    crate::prefs::set_read_mark(&session.id, &session.updated_at);
-                    marks.insert(session.id.clone(), session.updated_at.clone());
-                    marks
-                        .get(&session.id)
-                        .expect("mark just stored")
-                }
-            };
-            session.unread = session.id != active
-                && session.updated_at.as_str() > known.as_str();
-        }
-    }
-
     pub fn toast(
         &mut self,
         variant: ToastVariant,
@@ -260,7 +228,6 @@ impl ChatStore {
         let previous = self.sessions.clone();
         self.sessions = state.sessions.iter().map(SessionItem::from).collect();
         self.loading = false;
-        self.refresh_read_marks();
 
         let sessions = self.sessions.clone();
         for session in &sessions {
@@ -413,7 +380,6 @@ impl ChatStore {
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
         let previous = self.active_session_id.clone();
         self.active_session_id = Some(session_id.clone());
-        self.refresh_read_marks();
         self.touch_sidebar();
         self.switching = true;
         self.streaming = self
@@ -920,17 +886,6 @@ impl ChatStore {
                 }
                 cx.notify();
             });
-        })
-        .detach();
-    }
-
-    pub fn rename_session(&mut self, session_id: String, title: String, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
-        let store = backend.store().clone();
-        cx.spawn(async move |_this, _cx| {
-            let _ = backend
-                .run(async move { service::rename_session(&store, session_id, title).await })
-                .await;
         })
         .detach();
     }

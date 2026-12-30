@@ -182,7 +182,7 @@ impl SkillsView {
         let path_display = path.clone();
         cx.spawn(async move |_this, cx| {
             let result = backend
-                .run(async move { service::read_text_file(path, cwd).await })
+                .run(async move { service::read_workspace_file(cwd, path).await })
                 .await;
             let content = match result {
                 Ok(text) => text,

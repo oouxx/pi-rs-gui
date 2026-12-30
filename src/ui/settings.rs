@@ -28,7 +28,7 @@ use crate::service;
 use crate::ui::mcp::{segmented, McpSettings};
 use crate::ui::models::{section_title, ModelsSettings};
 use crate::ui::root::AppRoot;
-use crate::ui::{format_size, json_bool, json_f64, json_str, json_u64};
+use crate::ui::{format_size, json_bool, json_str, json_u64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -97,7 +97,6 @@ pub struct SettingsView {
     external_editor_input: Entity<InputState>,
     image_cache: Option<Value>,
     clearing_cache: bool,
-    adding_path: Option<String>,
 
     // Skills tab
     skill_count: Option<usize>,
@@ -182,14 +181,6 @@ impl SettingsView {
         let mut subscriptions = vec![];
         subscriptions.push(cx.observe(&chat, |_, _, cx| cx.notify()));
 
-        let subscribe_commit = |input: &Entity<InputState>,
-                                cx: &mut Context<Self>,
-                                handler: fn(&mut SettingsView, String, &mut Context<SettingsView>)| {
-            let input = input.clone();
-            let _ = (input, handler);
-        };
-        let _ = subscribe_commit;
-
         macro_rules! commit_sub {
             ($input:expr, $handler:expr) => {{
                 let handler = $handler;
@@ -265,7 +256,6 @@ impl SettingsView {
             external_editor_input,
             image_cache: None,
             clearing_cache: false,
-            adding_path: None,
             skill_count: None,
             extensions: vec![],
             extensions_loaded: false,
@@ -528,21 +518,6 @@ impl SettingsView {
                     }
                     cx.notify();
                 }
-            });
-        })
-        .detach();
-    }
-
-    fn refresh_cache_usage(&mut self, cx: &mut Context<Self>) {
-        let backend = self.backend.clone();
-        cx.spawn(async move |this, cx| {
-            let usage = backend
-                .run(async { service::get_image_cache_usage().await })
-                .await
-                .ok();
-            let _ = this.update(cx, |this, cx| {
-                this.image_cache = usage;
-                cx.notify();
             });
         })
         .detach();
@@ -2645,7 +2620,6 @@ impl SettingsView {
             ));
         }
         root = root.child(paths_section);
-        let _ = (json_f64, self.adding_path.clone());
         root.into_any_element()
     }
 }

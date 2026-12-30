@@ -402,11 +402,6 @@ fn summarize(reg: &ExtensionRegistry) -> Vec<Value> {
         .collect()
 }
 
-/// Get a single extension by name.
-pub fn get_extension(name: &str) -> Option<Value> {
-    list_extensions().into_iter().find(|e| e["name"] == name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

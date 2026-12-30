@@ -280,13 +280,6 @@ impl Store {
         Ok(self.refresh_after_session_swap(&sid, &new_id).await)
     }
 
-    /// Reload settings (matches TS `/reload`).
-    pub async fn reload_session(&self) -> Result<(), String> {
-        let sid = self.state.lock().await.selected_session_id.clone();
-        self.send_cmd(&sid, |reply| SessionCommand::Reload { reply })
-            .await?
-    }
-
     /// Push the settings' queue modes into one live actor.
     ///
     /// pi-rs builds a session with `QueueMode::OneAtATime` hard-coded and only
@@ -357,11 +350,8 @@ impl Store {
                         id: sid.clone(),
                         title,
                         updated_at: super::store::now_iso(),
-                        preview: String::new(),
                         status: "idle".to_string(),
                         session_file,
-                        config: None,
-                        thinking_level: None,
                         cwd: Some(cwd),
                     });
                 }

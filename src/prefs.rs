@@ -24,8 +24,6 @@ pub struct UiPrefs {
     pub drafts: HashMap<String, String>,
     /// How much of each run the transcript shows (1 compact .. 4 full).
     pub transcript_detail: u8,
-    /// Last read timestamp per session (`updatedAt` when the session was last looked at).
-    pub read_marks: HashMap<String, String>,
     /// Which side panel tab a session shows; absent while the panel is closed.
     pub side_panels: HashMap<String, String>,
 }
@@ -40,7 +38,6 @@ impl Default for UiPrefs {
             current_project: None,
             drafts: HashMap::new(),
             transcript_detail: crate::chat_model::DETAIL_LEVEL_DEFAULT,
-            read_marks: HashMap::new(),
             side_panels: HashMap::new(),
         }
     }
@@ -61,7 +58,7 @@ fn prefs_path() -> Option<PathBuf> {
         );
         return None;
     }
-    Some(dir.join("ui-prefs.json"))
+    Some(dir.join(crate::state::config_watch::UI_PREFS))
 }
 
 /// Load the persisted preferences once at startup.
@@ -105,7 +102,7 @@ fn persist() {
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
-        crate::state::config_watch::note_own_write("ui-prefs.json");
+        crate::state::config_watch::note_own_write(crate::state::config_watch::UI_PREFS);
     }
 }
 
@@ -185,31 +182,6 @@ pub fn set_draft(session_id: &str, text: &str) {
         } else {
             p.drafts.insert(session_id.to_string(), text.to_string());
         }
-    });
-}
-
-// ── Read marks ──
-
-pub fn read_marks() -> HashMap<String, String> {
-    read(|p| p.read_marks.clone())
-}
-
-/// Record that a session was seen at `mark` (its `updatedAt`). Marks only rise.
-pub fn set_read_mark(session_id: &str, mark: &str) {
-    if mark.is_empty() {
-        return;
-    }
-    let should_write = read(|p| {
-        p.read_marks
-            .get(session_id)
-            .map(|current| current.as_str() < mark)
-            .unwrap_or(true)
-    });
-    if !should_write {
-        return;
-    }
-    write(|p| {
-        p.read_marks.insert(session_id.to_string(), mark.to_string());
     });
 }
 

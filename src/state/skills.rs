@@ -61,11 +61,6 @@ pub fn list_skills(cwd: &str) -> Vec<Value> {
     skills
 }
 
-/// Get a single skill by name.
-pub fn get_skill(cwd: &str, name: &str) -> Option<Value> {
-    list_skills(cwd).into_iter().find(|s| s["name"] == name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

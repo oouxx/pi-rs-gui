@@ -1,7 +1,7 @@
 //! Model/provider settings — delegates to pi-rs SettingsManager for persistence.
 
 use crate::state::DesktopState;
-use serde_json::json;
+use serde_json::Value;
 
 /// Persist global settings to disk via pi-coding-agent's SettingsManager.
 fn with_settings_mgr<F>(f: F)
@@ -28,7 +28,7 @@ pub fn set_default_model(state: &mut DesktopState, provider: &str, model_id: &st
 }
 
 pub fn set_default_thinking_level(state: &mut DesktopState, level: &str) {
-    let level = canonical_thinking_level(level);
+    let level = canonical_thinking_level(Some(level)).to_string();
     // Update in-memory state
     state.global_model_settings.default_thinking_level = Some(level.clone());
     // IMPORTANT: use pi-rs's dedicated setter. Writing the raw "thinkingLevel"
@@ -39,25 +39,60 @@ pub fn set_default_thinking_level(state: &mut DesktopState, level: &str) {
     });
 }
 
-pub fn get_default_model(state: &DesktopState) -> serde_json::Value {
-    json!({
-        "defaultProvider": state.global_model_settings.default_provider.as_deref().unwrap_or(""),
-        "defaultModelId": state.global_model_settings.default_model_id.as_deref().unwrap_or(""),
-        "defaultThinkingLevel": canonical_thinking_level(
-            state
-                .global_model_settings
-                .default_thinking_level
-                .as_deref()
-                .unwrap_or(""),
-        ),
-    })
+pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn is_thinking_level(value: &str) -> bool {
+    THINKING_LEVELS.contains(&value)
 }
 
-pub fn canonical_thinking_level(level: &str) -> String {
-    match level.trim().to_ascii_lowercase().as_str() {
-        "" | "none" => "off".to_string(),
-        other => other.to_string(),
+pub fn canonical_thinking_level(value: Option<&str>) -> &'static str {
+    let normalized = value.unwrap_or("").trim().to_lowercase();
+    match normalized.as_str() {
+        "none" | "" => "off",
+        other => THINKING_LEVELS
+            .iter()
+            .find(|level| **level == other)
+            .copied()
+            .unwrap_or("off"),
     }
+}
+
+/// Levels the model supports (all levels when the list is empty), always
+/// including the current value.
+pub fn thinking_level_options(
+    supported: Option<&Vec<Value>>,
+    current: Option<&str>,
+) -> Vec<&'static str> {
+    let mut allowed: Vec<&'static str> = supported
+        .map(|levels| {
+            levels
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| is_thinking_level(s))
+                .map(|s| {
+                    THINKING_LEVELS
+                        .iter()
+                        .find(|l| **l == s)
+                        .copied()
+                        .unwrap()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if allowed.is_empty() {
+        allowed.extend_from_slice(THINKING_LEVELS);
+    }
+    if let Some(current) = current.filter(|c| !c.trim().is_empty()) {
+        let canonical = canonical_thinking_level(Some(current));
+        if !allowed.contains(&canonical) {
+            allowed.push(canonical);
+        }
+    }
+    THINKING_LEVELS
+        .iter()
+        .filter(|level| allowed.contains(level))
+        .copied()
+        .collect()
 }
 
 /// Populate the in-memory `global_model_settings` from pi-rs `SettingsManager`.
@@ -75,5 +110,5 @@ pub fn hydrate_global_settings(state: &mut DesktopState) {
     state.global_model_settings.default_thinking_level = settings
         .default_thinking_level
         .as_deref()
-        .map(canonical_thinking_level);
+        .map(|level| canonical_thinking_level(Some(level)).to_string());
 }

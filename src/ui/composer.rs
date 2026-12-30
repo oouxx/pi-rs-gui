@@ -17,14 +17,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
-};
-use serde_json::{json, Value};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use serde_json::Value;
 
 use crate::backend::Backend;
 use crate::chat_model::{QueueMode, QueuedMessage};
-use crate::chat_store::{base_name, ChatStore, ComposerFile, ComposerImage, ToastVariant};
+use crate::chat_store::{ChatStore, ComposerFile, ComposerImage, ToastVariant};
 use crate::i18n::{t, tf};
 use crate::service;
 use crate::ui::root::{AppRoot, AppView};
@@ -64,7 +62,6 @@ pub struct Composer {
     slash_selected: usize,
     arg_open: bool,
     arg_prefix: String,
-    arg_selected: usize,
     mention_open: bool,
     mention_prefix: String,
     mention_query: String,
@@ -121,7 +118,6 @@ impl Composer {
             slash_selected: 0,
             arg_open: false,
             arg_prefix: String::new(),
-            arg_selected: 0,
             mention_open: false,
             mention_prefix: String::new(),
             mention_query: String::new(),
@@ -266,7 +262,6 @@ impl Composer {
                 let state = self.input.read(cx);
                 let value = state.value().to_string();
                 let cursor = state.cursor().min(value.len());
-                drop(state);
                 if let Some(session_id) = self.session_id.as_deref() {
                     crate::prefs::set_draft(session_id, &value);
                 }
@@ -312,7 +307,6 @@ impl Composer {
             if !rest.contains('\n') {
                 self.arg_prefix = rest.trim().to_string();
                 self.arg_open = true;
-                self.arg_selected = 0;
             } else {
                 self.arg_open = false;
             }
@@ -404,17 +398,6 @@ impl Composer {
             .take(15)
             .cloned()
             .collect()
-    }
-
-    fn insert_text(&mut self, text: &str, start: usize, end: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |state, cx| {
-            let len = state.value().len();
-            let start = start.min(len);
-            let end = end.min(len).max(start);
-            state.set_selected_range(start..end, cx);
-            state.replace(text.to_string(), window, cx);
-        });
-        cx.notify();
     }
 
     fn on_press_enter(&mut self, alt: bool, cx: &mut Context<Self>) {
@@ -864,7 +847,7 @@ impl Composer {
                     let store = backend.store().clone();
                     let provider = provider.to_string();
                     let model_id = model_id.to_string();
-                    cx.spawn(async move |_this, cx| {
+                    cx.spawn(async move |_this, _cx| {
                         let _ = backend
                             .run(async move {
                                 service::set_session_model(&store, provider, model_id).await
@@ -888,7 +871,7 @@ impl Composer {
                     let level = crate::chat_model::canonical_thinking_level(Some(&arg)).to_string();
                     let backend = self.backend.clone();
                     let store = backend.store().clone();
-                    cx.spawn(async move |_this, cx| {
+                    cx.spawn(async move |_this, _cx| {
                         let _ = backend
                             .run(async move {
                                 service::set_session_thinking_level(&store, level).await

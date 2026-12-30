@@ -3,7 +3,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use flate2::read::GzDecoder;
 use sha2::{Digest as _, Sha256};
 use serde::Deserialize;

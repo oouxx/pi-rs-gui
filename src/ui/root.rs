@@ -24,6 +24,7 @@ use crate::i18n::t;
 use crate::keybindings;
 use crate::prefs;
 use crate::service;
+use crate::state::config_watch;
 use crate::theme;
 use crate::ui::chat::ChatView;
 use crate::ui::settings::{SettingsTab, SettingsView};
@@ -176,13 +177,13 @@ impl AppRoot {
     /// restart. The app's own writes never reach here (`config_watch`).
     fn on_config_changed(&mut self, file: String, cx: &mut Context<Self>) {
         match file.as_str() {
-            "ui-prefs.json" => {
+            config_watch::UI_PREFS => {
                 prefs::init();
                 theme::apply(cx);
                 crate::i18n::apply_component_locale(cx);
                 cx.refresh_windows();
             }
-            "settings.json" => {
+            config_watch::SETTINGS => {
                 let backend = self.backend.clone();
                 let store = backend.store().clone();
                 cx.spawn(async move |_this, _cx| {
@@ -202,7 +203,7 @@ impl AppRoot {
                     cx,
                 );
             }
-            "models.json" => {
+            config_watch::MODELS => {
                 self.settings_view
                     .update(cx, |view, cx| view.reload_models(cx));
                 self.chat_view.update(cx, |view, cx| view.refresh_header(cx));
@@ -215,7 +216,7 @@ impl AppRoot {
                     cx,
                 );
             }
-            "mcp.json" => {
+            config_watch::MCP => {
                 self.settings_view.update(cx, |view, cx| view.reload_mcp(cx));
                 self.push_toast(
                     Toast {
