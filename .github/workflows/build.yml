@@ -50,11 +50,16 @@ jobs:
           - platform: macos-15
             target: aarch64-apple-darwin
             arch: aarch64
-            artifact: macos-aarch64
+            artifact: darwin-aarch64
             kind: macos
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: echo "version=$(bash packaging/version.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux dependencies
         if: matrix.kind == 'linux'
@@ -94,21 +99,8 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $root = (Get-Location).Path
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { $iscc = Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe' }
-          & $iscc `
-            "/DAppVersion=$version" `
-            "/DSourceExe=$root\target\${{ matrix.target }}\release\pi-rs-gui.exe" `
-            "/DSourceIcon=$root\icons\icon.ico" `
-            "/DOutputDir=$root\dist" `
-            "/DArchSuffix=${{ matrix.arch }}" `
-            "/DArchAllowed=${{ matrix.arch_allowed }}" `
-            "/DArchInstall=${{ matrix.arch_allowed }}" `
-            "packaging\windows.iss"
+          & packaging/package-windows.ps1 -Version "${{ steps.version.outputs.version }}" -Target "${{ matrix.target }}" -ArchSuffix "${{ matrix.arch }}" -ArchAllowed "${{ matrix.arch_allowed }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -136,7 +128,7 @@ jobs:
       - name: Verify tag matches Cargo version
         shell: bash
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          version="$(bash packaging/version.sh)"
           if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
             echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
             exit 1

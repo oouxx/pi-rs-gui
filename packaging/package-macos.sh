@@ -3,7 +3,7 @@ set -euo pipefail
 
 ARCH="$1"
 TARGET="$2"
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+VERSION="$(bash "$(dirname "$0")/version.sh")"
 APP_NAME="pi-rs-gui"
 BUNDLE="dist/${APP_NAME}.app"
 

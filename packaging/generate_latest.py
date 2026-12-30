@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -10,11 +9,13 @@ from pathlib import Path
 
 
 def version_from_cargo() -> str:
-    text = Path("Cargo.toml").read_text()
-    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
-    if not match:
+    result = subprocess.run(
+        ["bash", "packaging/version.sh"], capture_output=True, text=True
+    )
+    version = result.stdout.strip()
+    if result.returncode != 0 or not version:
         raise SystemExit("Could not read version from Cargo.toml")
-    return match.group(1)
+    return version
 
 
 def release_notes() -> str:
@@ -62,17 +63,18 @@ def main() -> None:
     artifacts_dir = Path(os.environ.get("ARTIFACTS_DIR", "artifacts"))
     version = version_from_cargo()
 
-    platform_patterns = {
-        "linux-x86_64": "linux-x86_64/*_amd64.tar.gz",
-        "linux-aarch64": "linux-aarch64/*_aarch64.tar.gz",
-        "windows-x86_64": "windows-x86_64/*_x64-setup.exe",
-        "windows-aarch64": "windows-aarch64/*_arm64-setup.exe",
-        "darwin-aarch64": "macos-aarch64/*_aarch64.app.tar.gz",
+    platform_suffixes = {
+        "linux-x86_64": "_amd64.tar.gz",
+        "linux-aarch64": "_aarch64.tar.gz",
+        "windows-x86_64": "_x64-setup.exe",
+        "windows-aarch64": "_arm64-setup.exe",
+        "darwin-aarch64": "_aarch64.app.tar.gz",
     }
 
     platforms = {}
     artifacts = []
-    for platform, pattern in platform_patterns.items():
+    for platform, suffix in platform_suffixes.items():
+        pattern = f"{platform}/*{suffix}"
         artifact = artifact_for(artifacts_dir, pattern)
         if artifact is None:
             print(f"warning: no artifact for {platform} ({pattern})", file=sys.stderr)

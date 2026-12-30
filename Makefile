@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 CARGO ?= cargo
 TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
-VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+VERSION := $(shell bash packaging/version.sh)
 REPO ?= oouxx/pi-rs-gui
 TAG ?= v$(VERSION)
 ARTIFACTS ?= artifacts
@@ -44,8 +44,6 @@ else
 PACKAGE_TARGET :=
 INSTALL_TARGET :=
 endif
-
-WIN_SCRIPT = $$version = "$(VERSION)"; $$root = (Get-Location).Path; $$iscc = Join-Path $${env:ProgramFiles(x86)} "Inno Setup 6\\ISCC.exe"; if (-not (Test-Path $$iscc)) { $$iscc = Join-Path $$env:ProgramFiles "Inno Setup 6\\ISCC.exe" }; & $$iscc "/DAppVersion=$$version" "/DSourceExe=$$root\\target\\$(TARGET)\\release\\pi-rs-gui.exe" "/DSourceIcon=$$root\\icons\\icon.ico" "/DOutputDir=$$root\\dist" "/DArchSuffix=$(WIN_ARCH)" "/DArchAllowed=$(WIN_ARCH_ALLOWED)" "/DArchInstall=$(WIN_ARCH_ALLOWED)" "$$root\\packaging\\windows.iss"; if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
 
 .DEFAULT_GOAL := help
 
@@ -108,7 +106,11 @@ package-linux:
 
 package-windows:
 	$(CARGO) build --release --locked --target $(TARGET)
-	powershell -NoProfile -Command '$(WIN_SCRIPT)'
+	powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package-windows.ps1 \
+		-Version "$(VERSION)" \
+		-Target "$(TARGET)" \
+		-ArchSuffix "$(WIN_ARCH)" \
+		-ArchAllowed "$(WIN_ARCH_ALLOWED)"
 
 ifeq ($(INSTALL_TARGET),)
 install:
